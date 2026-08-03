@@ -1,0 +1,10 @@
+/vendor/
+/.env
+/storage/logs/*.log
+/storage/cache/*
+!/storage/cache/.gitkeep
+/database/*.sqlite
+.phpunit.result.cache
+.idea/
+.vscode/
+*.log

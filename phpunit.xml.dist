@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="tests/bootstrap.php"
+         colors="true"
+         cacheDirectory="storage/cache/phpunit"
+         failOnWarning="true"
+         failOnRisky="true">
+    <testsuites>
+        <testsuite name="Feature">
+            <directory>tests/Feature</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+    <php>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="APP_DEBUG" value="true" force="true"/>
+        <env name="JWT_SECRET" value="testing-secret-key-that-is-long-enough-1234567890" force="true"/>
+        <env name="LOG_PATH" value="storage/logs/test.log" force="true"/>
+        <!-- Never run against a real database; DatabaseTestCase provisions this one. -->
+        <env name="DB_DATABASE" value="task_tracker_test" force="true"/>
+        <!-- Minimum bcrypt cost: the suite hashes constantly and cost 12 is ~350ms a time. -->
+        <env name="BCRYPT_COST" value="4" force="true"/>
+        <env name="EXPOSE_RESET_TOKEN" value="true" force="true"/>
+        <env name="PASSWORD_RESET_THROTTLE" value="0" force="true"/>
+    </php>
+</phpunit>

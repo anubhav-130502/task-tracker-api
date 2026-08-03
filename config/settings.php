@@ -1,0 +1,78 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Helpers\Env;
+
+/**
+ * Every runtime knob lives here and is sourced from the environment.
+ * Nothing else in the codebase should read $_ENV / getenv() directly.
+ */
+$appEnv   = (string) env('APP_ENV', 'production');
+$appDebug = Env::bool('APP_DEBUG', false);
+
+return [
+    'app' => [
+        'name'     => (string) env('APP_NAME', 'Task Tracker API'),
+        'env'      => $appEnv,
+        'debug'    => $appDebug,
+        'url'      => (string) env('APP_URL', 'http://localhost:8080'),
+        'version'  => (string) env('APP_VERSION', '1.0.0'),
+        'timezone' => (string) env('APP_TIMEZONE', 'UTC'),
+    ],
+
+    'error' => [
+        // Detailed payloads are only ever exposed outside production.
+        'display_error_details' => $appDebug && $appEnv !== 'production',
+        'log_errors'            => true,
+        'log_error_details'     => true,
+    ],
+
+    'db' => [
+        'driver'      => (string) env('DB_DRIVER', 'mysql'),
+        'host'        => (string) env('DB_HOST', '127.0.0.1'),
+        'port'        => Env::int('DB_PORT', 3306),
+        'database'    => (string) env('DB_DATABASE', 'task_tracker'),
+        'username'    => (string) env('DB_USERNAME', 'root'),
+        'password'    => (string) env('DB_PASSWORD', ''),
+        'charset'     => (string) env('DB_CHARSET', 'utf8mb4'),
+        'collation'   => (string) env('DB_COLLATION', 'utf8mb4_unicode_ci'),
+        'sqlite_path' => (string) env('DB_SQLITE_PATH', 'database/database.sqlite'),
+    ],
+
+    'jwt' => [
+        'secret'      => (string) env('JWT_SECRET', ''),
+        'algo'        => (string) env('JWT_ALGO', 'HS256'),
+        'issuer'      => (string) env('JWT_ISSUER', 'task-tracker-api'),
+        'audience'    => (string) env('JWT_AUDIENCE', 'task-tracker-web'),
+        'access_ttl'  => Env::int('JWT_ACCESS_TTL', 3600),
+        'refresh_ttl' => Env::int('JWT_REFRESH_TTL', 1209600),
+        'leeway'      => Env::int('JWT_LEEWAY', 10),
+    ],
+
+    'security' => [
+        // bcrypt work factor. 12 is a sane 2020s default; raise as hardware improves.
+        'bcrypt_cost'          => Env::int('BCRYPT_COST', 12),
+        'password_reset_ttl'   => Env::int('PASSWORD_RESET_TTL', 3600),
+        // Seconds a user must wait between password-reset requests.
+        'password_reset_throttle' => Env::int('PASSWORD_RESET_THROTTLE', 60),
+        // With no mailer wired up yet, the reset token is returned in the response
+        // so the flow is usable locally. Never enable this in production.
+        'expose_reset_token'   => Env::bool('EXPOSE_RESET_TOKEN', false) && $appEnv !== 'production',
+    ],
+
+    'cors' => [
+        'allowed_origins'   => Env::list('CORS_ALLOWED_ORIGINS', ['http://localhost:4200']),
+        'allowed_methods'   => Env::list('CORS_ALLOWED_METHODS', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']),
+        'allowed_headers'   => Env::list('CORS_ALLOWED_HEADERS', ['Content-Type', 'Authorization', 'X-Requested-With']),
+        'exposed_headers'   => Env::list('CORS_EXPOSED_HEADERS', []),
+        'allow_credentials' => Env::bool('CORS_ALLOW_CREDENTIALS', false),
+        'max_age'           => Env::int('CORS_MAX_AGE', 86400),
+    ],
+
+    'logger' => [
+        'name'  => (string) env('LOG_NAME', 'app'),
+        'path'  => (string) env('LOG_PATH', 'storage/logs/app.log'),
+        'level' => (string) env('LOG_LEVEL', 'debug'),
+    ],
+];

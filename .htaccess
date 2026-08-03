@@ -1,0 +1,5 @@
+# Safety net for setups whose document root is the project root instead of
+# public/. Forwards everything into public/ so source files stay unreachable.
+RewriteEngine On
+RewriteRule ^$ public/ [L]
+RewriteRule (.*) public/$1 [L]

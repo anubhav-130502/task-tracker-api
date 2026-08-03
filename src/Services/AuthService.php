@@ -1,0 +1,252 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Exceptions\ForbiddenException;
+use App\Exceptions\UnauthorizedException;
+use App\Models\User;
+use App\Repositories\RefreshTokenRepository;
+use App\Repositories\UserRepository;
+use Psr\Log\LoggerInterface;
+
+/**
+ * Login, logout and refresh-token rotation.
+ *
+ * Token model:
+ *   - The access token is a short-lived, stateless JWT. It is never stored.
+ *   - The refresh token is a long-lived JWT whose `jti` is recorded in the
+ *     database alongside a SHA-256 hash of the token itself. That gives
+ *     stateless verification plus the ability to revoke.
+ *   - Every refresh ROTATES the token: the presented one is revoked and a new
+ *     one is issued pointing back at it via parent_id.
+ */
+final class AuthService extends AbstractService
+{
+    public function __construct(
+        private readonly UserRepository $users,
+        private readonly RefreshTokenRepository $refreshTokens,
+        private readonly TokenService $tokens,
+        private readonly PasswordService $passwords,
+        private readonly LoggerInterface $logger,
+    ) {
+    }
+
+    /**
+     * @return array{user: User, tokens: array<string, mixed>}
+     *
+     * @throws UnauthorizedException On unknown email or wrong password.
+     * @throws ForbiddenException    On a suspended or not-yet-activated account.
+     */
+    public function login(string $email, string $password, ?string $userAgent, ?string $ip): array
+    {
+        $user = $this->users->findByEmail($email);
+
+        if ($user === null) {
+            // Burn equivalent CPU so "unknown account" and "wrong password"
+            // take the same time and cannot be told apart.
+            $this->passwords->verifyDummy($password);
+
+            throw new UnauthorizedException('The email address or password is incorrect.');
+        }
+
+        if (!$this->passwords->verify($password, $user->passwordHash())) {
+            $this->logger->notice('Failed login attempt', ['email' => $email, 'ip' => $ip]);
+
+            throw new UnauthorizedException('The email address or password is incorrect.');
+        }
+
+        $this->assertUsable($user);
+
+        // Opportunistically upgrade hashes created with an older work factor.
+        if ($this->passwords->needsRehash($user->passwordHash())) {
+            $this->users->updatePasswordHash($user->id, $this->passwords->hash($password));
+        }
+
+        $this->users->touchLastLogin($user->id);
+
+        $this->logger->info('User logged in', ['user_id' => $user->id, 'ip' => $ip]);
+
+        return [
+            'user'   => $user,
+            'tokens' => $this->issueTokenPair($user, $userAgent, $ip),
+        ];
+    }
+
+    /**
+     * Rotate a refresh token.
+     *
+     * @return array{user: User, tokens: array<string, mixed>}
+     *
+     * @throws UnauthorizedException
+     */
+    public function refresh(string $refreshToken, ?string $userAgent, ?string $ip): array
+    {
+        // Signature, expiry, issuer and token type are all checked here.
+        $payload = $this->tokens->decode($refreshToken, TokenService::TYPE_REFRESH);
+
+        $jti    = (string) ($payload['jti'] ?? '');
+        $record = $jti === '' ? null : $this->refreshTokens->findByJti($jti);
+
+        if ($record === null) {
+            throw new UnauthorizedException('This refresh token is no longer recognised. Please sign in again.');
+        }
+
+        // REUSE DETECTION. A token that was already rotated should never be
+        // presented again; if it is, either it was stolen or the chain was
+        // replayed. Kill every session for that user and force a fresh login.
+        if ($record['revoked_at'] !== null) {
+            $ended = $this->refreshTokens->revokeAllForUser((int) $record['user_id']);
+
+            $this->logger->warning('Refresh token reuse detected; all sessions revoked', [
+                'user_id'          => (int) $record['user_id'],
+                'jti'              => $jti,
+                'sessions_revoked' => $ended,
+                'ip'               => $ip,
+            ]);
+
+            throw new UnauthorizedException('This session has been revoked. Please sign in again.');
+        }
+
+        // Defence in depth: the jti matched, so confirm the token body does too.
+        if (!hash_equals((string) $record['token_hash'], $this->hashToken($refreshToken))) {
+            $this->refreshTokens->revokeAllForUser((int) $record['user_id']);
+
+            $this->logger->warning('Refresh token hash mismatch; all sessions revoked', [
+                'user_id' => (int) $record['user_id'],
+                'jti'     => $jti,
+            ]);
+
+            throw new UnauthorizedException('This session has been revoked. Please sign in again.');
+        }
+
+        $user = $this->users->findById((int) $record['user_id']);
+
+        if ($user === null) {
+            throw new UnauthorizedException('The account for this session no longer exists.');
+        }
+
+        $this->assertUsable($user);
+
+        // Rotate: retire the presented token, then chain the replacement to it.
+        $this->refreshTokens->revoke((int) $record['id']);
+
+        return [
+            'user'   => $user,
+            'tokens' => $this->issueTokenPair($user, $userAgent, $ip, (int) $record['id']),
+        ];
+    }
+
+    /**
+     * End one session, or all of them.
+     *
+     * Passing a refresh token revokes just that session. Omitting it revokes
+     * every session the user has, which is the safer default for a client that
+     * has lost track of its token.
+     *
+     * @return int Number of sessions ended.
+     */
+    public function logout(User $user, ?string $refreshToken): int
+    {
+        if ($refreshToken === null || trim($refreshToken) === '') {
+            $ended = $this->refreshTokens->revokeAllForUser($user->id);
+
+            $this->logger->info('User logged out of all sessions', ['user_id' => $user->id, 'sessions' => $ended]);
+
+            return $ended;
+        }
+
+        try {
+            $payload = $this->tokens->decode($refreshToken, TokenService::TYPE_REFRESH);
+            $record  = $this->refreshTokens->findByJti((string) ($payload['jti'] ?? ''));
+        } catch (UnauthorizedException) {
+            // Logging out with an already-invalid token is not an error; the
+            // caller's intent (end this session) is satisfied either way.
+            return 0;
+        }
+
+        // Never let one user revoke another user's session.
+        if ($record === null || (int) $record['user_id'] !== $user->id) {
+            return 0;
+        }
+
+        $this->refreshTokens->revoke((int) $record['id']);
+
+        $this->logger->info('User logged out', ['user_id' => $user->id]);
+
+        return 1;
+    }
+
+    /**
+     * Issue a fresh pair and record the refresh token. Used by login, refresh
+     * and after a password change.
+     *
+     * @return array<string, mixed>
+     */
+    public function issueTokenPair(User $user, ?string $userAgent, ?string $ip, ?int $parentId = null): array
+    {
+        $accessToken = $this->tokens->issueAccessToken([
+            'sub'   => $user->id,
+            'uuid'  => $user->uuid,
+            'email' => $user->email,
+            'role'  => $user->role?->slug,
+        ]);
+
+        $refreshToken = $this->tokens->issueRefreshToken(['sub' => $user->id]);
+
+        // Read back the jti the TokenService generated so it can be persisted.
+        $refreshPayload = $this->tokens->decode($refreshToken, TokenService::TYPE_REFRESH);
+
+        $this->refreshTokens->store(
+            userId:    $user->id,
+            jti:       (string) $refreshPayload['jti'],
+            tokenHash: $this->hashToken($refreshToken),
+            expiresAt: gmdate('Y-m-d H:i:s', (int) $refreshPayload['exp']),
+            parentId:  $parentId,
+            userAgent: $userAgent,
+            ipAddress: $ip,
+        );
+
+        return [
+            'token_type'         => 'Bearer',
+            'access_token'       => $accessToken,
+            'expires_in'         => $this->tokens->accessTokenTtl(),
+            'refresh_token'      => $refreshToken,
+            'refresh_expires_in' => (int) $refreshPayload['exp'] - time(),
+        ];
+    }
+
+    /**
+     * Revoke every session, e.g. after a password change or reset.
+     */
+    public function revokeAllSessions(int $userId): int
+    {
+        return $this->refreshTokens->revokeAllForUser($userId);
+    }
+
+    /**
+     * A token is only as good as the account behind it.
+     *
+     * @throws ForbiddenException
+     */
+    private function assertUsable(User $user): void
+    {
+        if ($user->isSuspended()) {
+            throw new ForbiddenException('This account has been suspended. Please contact an administrator.');
+        }
+
+        if ($user->status === User::STATUS_INVITED) {
+            throw new ForbiddenException('This account has not been activated yet.');
+        }
+
+        if (!$user->isActive()) {
+            throw new ForbiddenException('This account is not active.');
+        }
+    }
+
+    private function hashToken(string $token): string
+    {
+        return hash('sha256', $token);
+    }
+}
