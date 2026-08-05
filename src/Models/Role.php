@@ -22,6 +22,7 @@ final class Role extends AbstractModel
         public readonly string $slug,
         public readonly int $level,
         public readonly ?string $description,
+        public readonly bool $isSystem,
     ) {
     }
 
@@ -36,6 +37,7 @@ final class Role extends AbstractModel
             slug:        (string) $attributes['slug'],
             level:       (int) ($attributes['level'] ?? 0),
             description: $attributes['description'] ?? null,
+            isSystem:    (bool) ($attributes['is_system'] ?? false),
         );
     }
 
@@ -45,10 +47,12 @@ final class Role extends AbstractModel
     public function toArray(): array
     {
         return [
-            'id'    => $this->id,
-            'name'  => $this->name,
-            'slug'  => $this->slug,
-            'level' => $this->level,
+            'id'          => $this->id,
+            'name'        => $this->name,
+            'slug'        => $this->slug,
+            'level'       => $this->level,
+            'description' => $this->description,
+            'is_system'   => $this->isSystem,
         ];
     }
 }

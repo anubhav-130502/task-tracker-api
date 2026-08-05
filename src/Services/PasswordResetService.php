@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Exceptions\TooManyRequestsException;
 use App\Exceptions\ValidationException;
 use App\Models\User;
 use App\Repositories\PasswordResetRepository;
@@ -28,6 +29,9 @@ final class PasswordResetService extends AbstractService
         private readonly LoggerInterface $logger,
         private readonly int $tokenTtl,
         private readonly int $throttleSeconds,
+        private readonly RateLimiterService $rateLimiter,
+        private readonly int $ipMaxAttempts,
+        private readonly int $ipWindowSeconds,
     ) {
     }
 
@@ -43,6 +47,16 @@ final class PasswordResetService extends AbstractService
      */
     public function requestReset(string $email, ?string $ip, ?string $userAgent): ?string
     {
+        // IP-wide throttle: independent of the per-account one below, so one
+        // caller can't mass-trigger reset emails across many different
+        // accounts. Applies before the account lookup - it doesn't depend on
+        // whether the account exists, so it can't be used to enumerate one.
+        if ($ip !== null && $this->rateLimiter->tooManyAttempts('password-reset:ip:' . $ip, $this->ipMaxAttempts, $this->ipWindowSeconds)) {
+            $this->logger->warning('Password reset throttled by IP', ['ip' => $ip]);
+
+            throw new TooManyRequestsException('Too many password reset requests. Please try again in a few minutes.');
+        }
+
         $user = $this->users->findByEmail($email);
 
         if ($user === null || !$user->isActive()) {

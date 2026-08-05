@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Exceptions\ForbiddenException;
+use App\Exceptions\TooManyRequestsException;
 use App\Exceptions\UnauthorizedException;
 use App\Models\User;
 use App\Repositories\RefreshTokenRepository;
@@ -30,17 +31,36 @@ final class AuthService extends AbstractService
         private readonly TokenService $tokens,
         private readonly PasswordService $passwords,
         private readonly LoggerInterface $logger,
+        private readonly RateLimiterService $rateLimiter,
+        private readonly int $loginMaxAttemptsPerAccount,
+        private readonly int $loginMaxAttemptsPerIp,
+        private readonly int $loginThrottleWindow,
     ) {
     }
 
     /**
      * @return array{user: User, tokens: array<string, mixed>}
      *
-     * @throws UnauthorizedException On unknown email or wrong password.
-     * @throws ForbiddenException    On a suspended or not-yet-activated account.
+     * @throws UnauthorizedException     On unknown email or wrong password.
+     * @throws ForbiddenException        On a suspended or not-yet-activated account.
+     * @throws TooManyRequestsException  When the account or the caller's IP has failed too often recently.
      */
     public function login(string $email, string $password, ?string $userAgent, ?string $ip): array
     {
+        $accountKey = 'login:account:' . strtolower($email);
+        $ipKey      = $ip === null ? null : 'login:ip:' . $ip;
+
+        // Checked (and incremented) before the password is even looked at, so a
+        // locked-out caller can't keep spending bcrypt cycles probing further.
+        $tooMany = $this->rateLimiter->tooManyAttempts($accountKey, $this->loginMaxAttemptsPerAccount, $this->loginThrottleWindow)
+            || ($ipKey !== null && $this->rateLimiter->tooManyAttempts($ipKey, $this->loginMaxAttemptsPerIp, $this->loginThrottleWindow));
+
+        if ($tooMany) {
+            $this->logger->warning('Login throttled', ['email' => $email, 'ip' => $ip]);
+
+            throw new TooManyRequestsException('Too many login attempts. Please try again in a few minutes.');
+        }
+
         $user = $this->users->findByEmail($email);
 
         if ($user === null) {
@@ -65,6 +85,12 @@ final class AuthService extends AbstractService
         }
 
         $this->users->touchLastLogin($user->id);
+
+        // A successful login proves the caller isn't the attacker being throttled.
+        $this->rateLimiter->clear($accountKey);
+        if ($ipKey !== null) {
+            $this->rateLimiter->clear($ipKey);
+        }
 
         $this->logger->info('User logged in', ['user_id' => $user->id, 'ip' => $ip]);
 

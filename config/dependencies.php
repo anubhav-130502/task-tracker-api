@@ -7,11 +7,16 @@ use App\Controllers\PasswordController;
 use App\Database\Database;
 use App\Middleware\CorsMiddleware;
 use App\Repositories\PasswordResetRepository;
+use App\Repositories\RefreshTokenRepository;
+use App\Repositories\SettingsRepository;
 use App\Repositories\UserRepository;
 use App\Services\AuthService;
 use App\Services\HealthService;
+use App\Services\MailService;
 use App\Services\PasswordResetService;
 use App\Services\PasswordService;
+use App\Services\RateLimiterService;
+use App\Services\SettingsService;
 use App\Services\TokenService;
 use App\Validators\ChangePasswordRequestValidator;
 use App\Validators\ForgotPasswordRequestValidator;
@@ -60,6 +65,22 @@ return [
         $c->get('settings')['security']['bcrypt_cost'],
     ),
 
+    AuthService::class => static function (ContainerInterface $c): AuthService {
+        $security = $c->get('settings')['security'];
+
+        return new AuthService(
+            $c->get(UserRepository::class),
+            $c->get(RefreshTokenRepository::class),
+            $c->get(TokenService::class),
+            $c->get(PasswordService::class),
+            $c->get(LoggerInterface::class),
+            $c->get(RateLimiterService::class),
+            $security['login_max_attempts_per_account'],
+            $security['login_max_attempts_per_ip'],
+            $security['throttle_window'],
+        );
+    },
+
     PasswordResetService::class => static function (ContainerInterface $c): PasswordResetService {
         $security = $c->get('settings')['security'];
 
@@ -71,6 +92,9 @@ return [
             $c->get(LoggerInterface::class),
             $security['password_reset_ttl'],
             $security['password_reset_throttle'],
+            $c->get(RateLimiterService::class),
+            $security['password_reset_max_attempts_per_ip'],
+            $security['throttle_window'],
         );
     },
 
@@ -81,6 +105,33 @@ return [
         $c->get(ChangePasswordRequestValidator::class),
         (bool) $c->get('settings')['security']['expose_reset_token'],
     ),
+
+    // .env supplies the starting values; any row saved in the `settings`
+    // table (via the Settings page) overrides them - see SettingsService
+    // and SettingsRepository::forGroup(). A fresh install with no rows yet
+    // behaves exactly as it did before this table existed.
+    MailService::class => static function (ContainerInterface $c): MailService {
+        $defaults = $c->get('settings')['mail'];
+        $override = $c->get(SettingsRepository::class)->forGroup('smtp');
+
+        return new MailService($override + $defaults, $c->get(LoggerInterface::class));
+    },
+
+    SettingsService::class => static function (ContainerInterface $c): SettingsService {
+        $mail = $c->get('settings')['mail'];
+        $app  = $c->get('settings')['app'];
+
+        return new SettingsService(
+            $c->get(SettingsRepository::class),
+            $c->get(MailService::class),
+            $mail,
+            [
+                'name'          => $app['name'],
+                'support_email' => $mail['from_address'],
+                'timezone'      => $app['timezone'],
+            ],
+        );
+    },
 
     CorsMiddleware::class => static fn (ContainerInterface $c): CorsMiddleware => new CorsMiddleware(
         $c->get(ResponseFactoryInterface::class),

@@ -41,13 +41,24 @@ final class ProjectPolicy extends AbstractService
      */
     public function assertCanView(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->isAdmin($actor) || $this->owns($actor, $project) || $projectRole !== null) {
+        if ($this->canView($actor, $project, $projectRole)) {
             return;
         }
 
         // "Not found" would be kinder to probing, but the id came from a list
         // the caller could already see, so a clear 403 is more useful here.
         throw new ForbiddenException('You do not have access to this project.');
+    }
+
+    /**
+     * Boolean form of assertCanView, public so TaskPolicy (and any future
+     * per-project aggregate policy) can reuse the exact same "may see this
+     * project" rule - a task's own visibility is otherwise identical to its
+     * project's.
+     */
+    public function canView(User $actor, Project $project, ?string $projectRole): bool
+    {
+        return $this->isAdmin($actor) || $this->owns($actor, $project) || $projectRole !== null;
     }
 
     public function assertCanUpdate(User $actor, Project $project, ?string $projectRole): void

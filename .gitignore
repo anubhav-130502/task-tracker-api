@@ -3,6 +3,10 @@
 /storage/logs/*.log
 /storage/cache/*
 !/storage/cache/.gitkeep
+/storage/uploads/*
+!/storage/uploads/.gitkeep
+/storage/logs/mail/*
+!/storage/logs/mail/.gitkeep
 /database/*.sqlite
 .phpunit.result.cache
 .idea/
