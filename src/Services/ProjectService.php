@@ -184,6 +184,7 @@ final class ProjectService extends AbstractService
 
             if ($managerRole !== null && !$this->members->exists($project->id, $newOwner->id)) {
                 $this->members->add($project->id, $newOwner->id, $managerRole->id, $actor->id);
+                $this->boardMembers->addUserToProjectBoards($project->id, $newOwner->id, $actor->id);
             }
         }
 
@@ -302,6 +303,11 @@ final class ProjectService extends AbstractService
         $role = $this->resolveRole((string) $data['role']);
 
         $this->members->add($projectId, $userId, $role->id, $actor->id);
+
+        // Board membership follows project membership - see BoardMemberRepository
+        // ::addUserToProjectBoards() - so this person is immediately assignable
+        // on every board the project already has, not just future ones.
+        $this->boardMembers->addUserToProjectBoards($projectId, $userId, $actor->id);
 
         $this->logger->info('Project member added', [
             'actor_id'   => $actor->id,

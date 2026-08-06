@@ -111,6 +111,12 @@ final class BoardService extends AbstractService
         // Otherwise the board would have no columns at all and be unusable.
         $this->boardStatuses->seedDefaultsFor($id, $type);
 
+        // Board membership follows project membership (see
+        // BoardMemberRepository::addAllProjectMembersToBoard()), so a brand
+        // new board starts with everyone the project already has, instead of
+        // requiring them to be re-added one board at a time.
+        $this->boardMembers->addAllProjectMembersToBoard($id, $projectId, $actor->id);
+
         $this->logger->info('Board created', [
             'actor_id'   => $actor->id,
             'project_id' => $projectId,

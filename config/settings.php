@@ -17,6 +17,13 @@ return [
         'env'      => $appEnv,
         'debug'    => $appDebug,
         'url'      => (string) env('APP_URL', 'http://localhost:8080'),
+        // Prefix in front of the routes in config/routes.php when this app
+        // isn't mounted at the web server's document root (e.g. "/taskio"
+        // when the front controller is reached via rxconnect.space/taskio/api).
+        // Leave empty at the root. Without this, Slim's router compares the
+        // FULL request path against routes registered as "/api/v1/...", finds
+        // no match, and returns a 404 "endpoint does not exist" for every request.
+        'base_path' => (string) env('APP_BASE_PATH', ''),
         'version'  => (string) env('APP_VERSION', '1.0.0'),
         'timezone' => (string) env('APP_TIMEZONE', 'UTC'),
     ],

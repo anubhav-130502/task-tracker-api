@@ -40,6 +40,7 @@ return static function (): App {
 
     AppFactory::setContainer($container);
     $app = AppFactory::create();
+    $app->setBasePath($settings['app']['base_path']);
 
     // Fatal errors bypass the PSR-15 pipeline, so they get their own net.
     if (PHP_SAPI !== 'cli') {

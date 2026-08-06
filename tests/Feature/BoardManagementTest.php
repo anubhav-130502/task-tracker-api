@@ -106,7 +106,7 @@ final class BoardManagementTest extends DatabaseTestCase
         self::assertTrue($board['is_default'], 'The first board of a project must be its default.');
         self::assertSame('kanban', $this->boardType($board['id']));
         self::assertSame(6, $board['status_count'], 'The six default columns should be seeded.');
-        self::assertSame(0, $board['member_count'], 'Board membership starts empty.');
+        self::assertSame(1, $board['member_count'], 'A new board is seeded with the project\'s existing members (just the owner here).');
     }
 
     public function testASecondBoardIsNotDefaultUnlessRequested(): void

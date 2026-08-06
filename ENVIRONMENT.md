@@ -15,6 +15,7 @@ trace where a value ends up.
 | `APP_URL` | `http://localhost:8080` | Informational; not used to build links (see `FRONTEND_URL` for that). |
 | `APP_VERSION` | `1.0.0` | Surfaced in `/` and `/health`. |
 | `APP_TIMEZONE` | `UTC` | Applied via `date_default_timezone_set()` at boot. Keep this `UTC` unless you also audit every `NOW()`/date computation in the Repositories. |
+| `APP_BASE_PATH` | *(empty)* | Set this when the app is reached through a subfolder instead of the domain root - e.g. `/taskio` when the site is `rxconnect.space/taskio/api/...`. Passed straight to `$app->setBasePath()`; without it, Slim compares the *full* request path against routes registered as `/api/v1/...` and every request 404s with "The requested endpoint does not exist." Leave blank when the API is mounted at the domain root. |
 
 ### Database (PDO)
 

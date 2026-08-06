@@ -81,4 +81,43 @@ final class BoardMemberRepository extends AbstractRepository
             ['project' => $projectId, 'user' => $userId],
         );
     }
+
+    /**
+     * Add one user to every (non-deleted) board of one project.
+     *
+     * Mirrors removeUserFromProjectBoards() above: project membership implies
+     * board membership everywhere in that project, so ProjectService::addMember
+     * (and ownership transfer in ProjectService::update) call this to keep new
+     * project members immediately assignable on all of the project's existing
+     * boards, not just future ones.
+     */
+    public function addUserToProjectBoards(int $projectId, int $userId, ?int $addedBy = null): int
+    {
+        return $this->execute(
+            'INSERT IGNORE INTO board_members (board_id, user_id, added_by)
+             SELECT b.id, :user, :added_by
+             FROM boards b
+             WHERE b.project_id = :project AND b.deleted_at IS NULL',
+            ['project' => $projectId, 'user' => $userId, 'added_by' => $addedBy],
+        );
+    }
+
+    /**
+     * Seed a newly created board with every current member of its project.
+     *
+     * The counterpart to addUserToProjectBoards() above: that keeps existing
+     * boards in sync when someone joins the project, this keeps a brand new
+     * board in sync with everyone already on the project. Called once from
+     * BoardService::create(), right after the board itself is inserted.
+     */
+    public function addAllProjectMembersToBoard(int $boardId, int $projectId, ?int $addedBy = null): int
+    {
+        return $this->execute(
+            'INSERT IGNORE INTO board_members (board_id, user_id, added_by)
+             SELECT :board, pm.user_id, :added_by
+             FROM project_members pm
+             WHERE pm.project_id = :project',
+            ['board' => $boardId, 'project' => $projectId, 'added_by' => $addedBy],
+        );
+    }
 }
