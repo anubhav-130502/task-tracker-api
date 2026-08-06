@@ -11,6 +11,11 @@ namespace App\Repositories;
  * every method returns a plain shape tailored to one widget or chart, so
  * changing what a widget shows never risks the audited/domain models used
  * elsewhere (Task, Project, ActivityLog).
+ *
+ * project_id/priority_id filters (see DashboardService) are always ADDED
+ * on top of the existing `assignee_id = :user` / visibility-scope clauses,
+ * never used in place of them — passing a project the caller can't see
+ * simply narrows the result to nothing, it can never widen access.
  */
 final class DashboardRepository extends AbstractRepository
 {
@@ -20,8 +25,10 @@ final class DashboardRepository extends AbstractRepository
      *
      * @return array{assigned: int, overdue: int, completed: int}
      */
-    public function myTaskCounts(int $userId): array
+    public function myTaskCounts(int $userId, ?int $projectId = null, ?int $priorityId = null): array
     {
+        [$filterSql, $bindings] = $this->taskFilters($projectId, $priorityId);
+
         $row = $this->fetchOne(
             "SELECT
                 SUM(CASE WHEN bs.category <> 'done' THEN 1 ELSE 0 END) AS assigned,
@@ -29,8 +36,8 @@ final class DashboardRepository extends AbstractRepository
                 SUM(CASE WHEN t.completed_at IS NOT NULL THEN 1 ELSE 0 END) AS completed
              FROM tasks t
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
-             WHERE t.assignee_id = :user AND t.deleted_at IS NULL",
-            ['user' => $userId],
+             WHERE t.assignee_id = :user AND t.deleted_at IS NULL" . $filterSql,
+            ['user' => $userId] + $bindings,
         );
 
         return [
@@ -43,7 +50,9 @@ final class DashboardRepository extends AbstractRepository
     /**
      * Non-archived projects the caller owns or belongs to. $visibleToUserId
      * mirrors ProjectPolicy::visibilityScope() — null means "no scoping"
-     * (an admin), matching how the project list itself is counted.
+     * (an admin), matching how the project list itself is counted. Not
+     * affected by the project/priority filters: "how many projects do I have
+     * access to" is a stable fact, not something a task-level filter narrows.
      */
     public function projectsCount(?int $visibleToUserId): int
     {
@@ -70,16 +79,18 @@ final class DashboardRepository extends AbstractRepository
      *
      * @return list<array{name: string, color: string, count: int}>
      */
-    public function tasksByStatus(int $userId): array
+    public function tasksByStatus(int $userId, ?int $projectId = null, ?int $priorityId = null): array
     {
+        [$filterSql, $bindings] = $this->taskFilters($projectId, $priorityId);
+
         $rows = $this->fetchAll(
             "SELECT bs.name, bs.color, COUNT(*) AS count
              FROM tasks t
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
-             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND bs.category <> 'done'
+             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND bs.category <> 'done'" . $filterSql . "
              GROUP BY bs.id, bs.name, bs.color, bs.position
              ORDER BY bs.position ASC",
-            ['user' => $userId],
+            ['user' => $userId] + $bindings,
         );
 
         return array_map(
@@ -99,18 +110,20 @@ final class DashboardRepository extends AbstractRepository
      *
      * @return list<array{code: string, name: string, color: string, count: int}>
      */
-    public function tasksByProject(int $userId): array
+    public function tasksByProject(int $userId, ?int $projectId = null, ?int $priorityId = null): array
     {
+        [$filterSql, $bindings] = $this->taskFilters($projectId, $priorityId);
+
         $rows = $this->fetchAll(
             "SELECT p.code, p.name, p.color, COUNT(*) AS count
              FROM tasks t
              INNER JOIN projects p ON p.id = t.project_id
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
-             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND bs.category <> 'done'
+             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND bs.category <> 'done'" . $filterSql . "
              GROUP BY p.id, p.code, p.name, p.color
              ORDER BY count DESC, p.name ASC
              LIMIT 8",
-            ['user' => $userId],
+            ['user' => $userId] + $bindings,
         );
 
         return array_map(
@@ -131,19 +144,22 @@ final class DashboardRepository extends AbstractRepository
      *
      * @return list<array{date: string, count: int}>
      */
-    public function completedByDay(int $userId, int $days): array
+    public function completedByDay(int $userId, int $days, ?int $projectId = null, ?int $priorityId = null): array
     {
+        [$filterSql, $bindings] = $this->taskFilters($projectId, $priorityId);
+
         $rows = $this->fetchAll(
             sprintf(
                 "SELECT DATE(t.completed_at) AS date, COUNT(*) AS count
                  FROM tasks t
                  WHERE t.assignee_id = :user AND t.completed_at IS NOT NULL
-                   AND t.completed_at >= DATE_SUB(CURDATE(), INTERVAL %d DAY)
+                   AND t.completed_at >= DATE_SUB(CURDATE(), INTERVAL %d DAY)%s
                  GROUP BY DATE(t.completed_at)
                  ORDER BY date ASC",
                 $days,
+                $filterSql,
             ),
-            ['user' => $userId],
+            ['user' => $userId] + $bindings,
         );
 
         return array_map(
@@ -157,6 +173,8 @@ final class DashboardRepository extends AbstractRepository
      * visibility rule as projectsCount()), independent of the ActivityLog
      * model/repository used for a single task's thread — this is a cross-
      * project feed with its own shape (actor name + project code inline).
+     * $projectId further narrows to one project, on top of that visibility
+     * scope, never in place of it.
      *
      * @return list<array{
      *     id: int, action: string, description: string|null, created_at: string|null,
@@ -164,7 +182,7 @@ final class DashboardRepository extends AbstractRepository
      *     actor: array{full_name: string}|null,
      * }>
      */
-    public function recentActivity(?int $visibleToUserId, int $limit): array
+    public function recentActivity(?int $visibleToUserId, int $limit, ?int $projectId = null): array
     {
         $clauses  = [];
         $bindings = [];
@@ -178,6 +196,11 @@ final class DashboardRepository extends AbstractRepository
             ))';
             $bindings['owner']  = $visibleToUserId;
             $bindings['member'] = $visibleToUserId;
+        }
+
+        if ($projectId !== null) {
+            $clauses[]            = 'al.project_id = :project';
+            $bindings['project']  = $projectId;
         }
 
         $where = $clauses === [] ? '' : 'WHERE ' . implode(' AND ', $clauses);
@@ -213,5 +236,29 @@ final class DashboardRepository extends AbstractRepository
                     : null,
             ];
         }, $rows);
+    }
+
+    /**
+     * Shared `AND t.project_id = ... AND t.priority_id = ...` fragment (plus
+     * its bindings) used by every task-level widget above.
+     *
+     * @return array{0: string, 1: array<string, int>}
+     */
+    private function taskFilters(?int $projectId, ?int $priorityId): array
+    {
+        $sql      = '';
+        $bindings = [];
+
+        if ($projectId !== null) {
+            $sql .= ' AND t.project_id = :filter_project';
+            $bindings['filter_project'] = $projectId;
+        }
+
+        if ($priorityId !== null) {
+            $sql .= ' AND t.priority_id = :filter_priority';
+            $bindings['filter_priority'] = $priorityId;
+        }
+
+        return [$sql, $bindings];
     }
 }

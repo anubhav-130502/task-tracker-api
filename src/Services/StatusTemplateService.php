@@ -9,21 +9,25 @@ use App\Exceptions\NotFoundException;
 use App\Exceptions\ValidationException;
 use App\Models\Role;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 use App\Repositories\StatusTemplateRepository;
 
 /**
  * Manages the board-status templates a new board's columns are copied from
- * (see BoardStatusRepository::seedDefaultsFor). Admin-only to mutate: this
- * is shared reference data for every future board of a given type, not a
- * per-project concern like the columns on an existing board.
+ * (see BoardStatusRepository::seedDefaultsFor). Gated on the
+ * settings.manage_reference_data permission to mutate: this is shared
+ * reference data for every future board of a given type, not a per-project
+ * concern like the columns on an existing board.
  */
 final class StatusTemplateService extends AbstractService
 {
     private const BOARD_TYPES = ['kanban', 'scrum', 'list'];
     private const CATEGORIES  = ['todo', 'in_progress', 'done'];
 
-    public function __construct(private readonly StatusTemplateRepository $templates)
-    {
+    public function __construct(
+        private readonly StatusTemplateRepository $templates,
+        private readonly PermissionRepository $permissions,
+    ) {
     }
 
     /**
@@ -202,7 +206,7 @@ final class StatusTemplateService extends AbstractService
 
     private function assertIsAdmin(User $actor): void
     {
-        if (!$actor->hasRole(Role::ADMIN)) {
+        if (!$actor->hasRole(Role::ADMIN) && !$this->permissions->roleHasPermission($actor->roleId, 'settings.manage_reference_data')) {
             throw new ForbiddenException('Only an administrator can manage status templates.');
         }
     }

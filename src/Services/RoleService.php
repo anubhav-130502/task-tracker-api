@@ -9,24 +9,31 @@ use App\Exceptions\NotFoundException;
 use App\Exceptions\ValidationException;
 use App\Models\Role;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 use App\Repositories\RoleRepository;
 
 /**
  * Role management for the Settings page.
  *
- * Every mutation is admin-only (see assertIsAdmin) and every mutation on one
- * of the three system roles (is_system = 1) is narrowed further: their slug,
- * level and existence are load-bearing throughout the policy layer
- * (UserPolicy, ProjectPolicy, ...), so only their name/description may
- * change. A custom (non-system) role is free to change and delete, but a
- * delete is still blocked while any user holds it - the same rule the
- * `role_id` foreign key's ON DELETE RESTRICT would otherwise enforce as a
- * raw SQL error.
+ * Every mutation requires the settings.manage_reference_data permission (see
+ * assertIsAdmin; Admin always has it) and every mutation on one of the three
+ * system roles (is_system = 1) is narrowed further: their slug, level and
+ * existence are load-bearing throughout the policy layer (UserPolicy,
+ * ProjectPolicy, ...), so only their name/description may change. A custom
+ * (non-system) role is free to change and delete, but a delete is still
+ * blocked while any user holds it - the same rule the `role_id` foreign
+ * key's ON DELETE RESTRICT would otherwise enforce as a raw SQL error.
+ *
+ * This never grants access to role_permissions itself (see PermissionService,
+ * which stays strictly Admin-only) - editing a role's name/level/description
+ * here cannot be used to bootstrap further access.
  */
 final class RoleService extends AbstractService
 {
-    public function __construct(private readonly RoleRepository $roles)
-    {
+    public function __construct(
+        private readonly RoleRepository $roles,
+        private readonly PermissionRepository $permissions,
+    ) {
     }
 
     /**
@@ -141,7 +148,7 @@ final class RoleService extends AbstractService
 
     private function assertIsAdmin(User $actor): void
     {
-        if (!$actor->hasRole(Role::ADMIN)) {
+        if (!$actor->hasRole(Role::ADMIN) && !$this->permissions->roleHasPermission($actor->roleId, 'settings.manage_reference_data')) {
             throw new ForbiddenException('Only an administrator can manage roles.');
         }
     }

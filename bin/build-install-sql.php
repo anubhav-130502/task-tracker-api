@@ -52,6 +52,12 @@ $filesIn = static function (string $directory): array {
     return $files;
 };
 
+$tableCount = 0;
+
+foreach ($filesIn($root . '/database/migrations') as $file) {
+    $tableCount += preg_match_all('/^CREATE TABLE/mi', (string) file_get_contents($file));
+}
+
 $out   = [];
 $out[] = '-- =========================================================================';
 $out[] = '--  Task Tracker - complete database installer';
@@ -60,7 +66,7 @@ $out[] = '--  GENERATED FILE - do not edit by hand.';
 $out[] = '--  Rebuild with: php bin/build-install-sql.php';
 $out[] = '--';
 $out[] = '--  Generated: ' . gmdate('Y-m-d H:i:s') . ' UTC';
-$out[] = '--  Contents:  17 tables, reference data' . ($includeDemo ? ', demo workspace' : '');
+$out[] = "--  Contents:  {$tableCount} tables, reference data" . ($includeDemo ? ', demo workspace' : '');
 $out[] = '--';
 $out[] = '--  Import via phpMyAdmin: Import tab -> choose this file -> Go';
 $out[] = '--  Import via CLI:        mysql -u root -p < database/install.sql';

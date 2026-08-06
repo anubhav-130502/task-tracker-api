@@ -49,7 +49,7 @@ final class BoardPolicy extends AbstractService
 
     public function assertCanCreate(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole)) {
             return;
         }
 
@@ -58,7 +58,7 @@ final class BoardPolicy extends AbstractService
 
     public function assertCanUpdate(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole)) {
             return;
         }
 
@@ -67,7 +67,7 @@ final class BoardPolicy extends AbstractService
 
     public function assertCanDelete(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole)) {
             return;
         }
 
@@ -76,10 +76,20 @@ final class BoardPolicy extends AbstractService
 
     public function assertCanManageMembers(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole)) {
             return;
         }
 
         throw new ForbiddenException('You do not have permission to manage this board\'s members.');
+    }
+
+    /**
+     * Board management follows project management exactly (see class docblock),
+     * including the global projects.edit permission override.
+     */
+    private function canManage(User $actor, Project $project, ?string $projectRole): bool
+    {
+        return $this->projectPolicy->canManage($actor, $project, $projectRole)
+            || $this->projectPolicy->hasGlobal($actor, 'projects.edit');
     }
 }

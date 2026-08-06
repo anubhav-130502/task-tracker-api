@@ -110,8 +110,16 @@ final class Database
             $collation = (string) ($this->config['collation'] ?? 'utf8mb4_unicode_ci');
             $charset   = (string) ($this->config['charset'] ?? 'utf8mb4');
 
+            // MySQL's own time_zone defaults to "SYSTEM" - the OS clock of
+            // whatever machine runs mysqld, which is NOT necessarily UTC even
+            // when APP_TIMEZONE=UTC (that setting only affects PHP's own
+            // date functions). Every NOW()/CURRENT_TIMESTAMP value the schema
+            // and repositories rely on is otherwise silently written in the
+            // server's local time while the app labels it as UTC when
+            // formatting for the API (see AbstractModel::toIso8601) -
+            // pinning the session to UTC here keeps the two in agreement.
             $options[PDO::MYSQL_ATTR_INIT_COMMAND] = sprintf(
-                "SET NAMES %s COLLATE %s, sql_mode='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'",
+                "SET NAMES %s COLLATE %s, sql_mode='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION', time_zone='+00:00'",
                 $charset,
                 $collation,
             );

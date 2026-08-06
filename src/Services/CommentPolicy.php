@@ -45,7 +45,9 @@ final class CommentPolicy extends AbstractService
 
     public function assertCanUpdate(User $actor, Project $project, ?string $projectRole, Comment $comment): void
     {
-        if ($comment->userId === $actor->id || $this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($comment->userId === $actor->id
+            || $this->projectPolicy->canManage($actor, $project, $projectRole)
+            || $this->projectPolicy->hasGlobal($actor, 'comments.moderate')) {
             return;
         }
 
@@ -54,7 +56,9 @@ final class CommentPolicy extends AbstractService
 
     public function assertCanDelete(User $actor, Project $project, ?string $projectRole, Comment $comment): void
     {
-        if ($comment->userId === $actor->id || $this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($comment->userId === $actor->id
+            || $this->projectPolicy->canManage($actor, $project, $projectRole)
+            || $this->projectPolicy->hasGlobal($actor, 'comments.moderate')) {
             return;
         }
 

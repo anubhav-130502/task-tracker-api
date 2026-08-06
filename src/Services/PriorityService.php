@@ -10,18 +10,22 @@ use App\Exceptions\ValidationException;
 use App\Models\Priority;
 use App\Models\Role;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 use App\Repositories\PriorityRepository;
 
 /**
- * Priority management for the Settings page. Admin-only (task priority is
- * shared, cross-project reference data - not something a project manager
- * should be able to redefine for everyone), and safe to fully CRUD unlike
+ * Priority management for the Settings page. Gated on the
+ * settings.manage_reference_data permission (task priority is shared,
+ * cross-project reference data - not something a project manager should be
+ * able to redefine for everyone by default), and safe to fully CRUD unlike
  * Role: nothing hard-codes a priority slug.
  */
 final class PriorityService extends AbstractService
 {
-    public function __construct(private readonly PriorityRepository $priorities)
-    {
+    public function __construct(
+        private readonly PriorityRepository $priorities,
+        private readonly PermissionRepository $permissions,
+    ) {
     }
 
     /**
@@ -188,7 +192,7 @@ final class PriorityService extends AbstractService
 
     private function assertIsAdmin(User $actor): void
     {
-        if (!$actor->hasRole(Role::ADMIN)) {
+        if (!$actor->hasRole(Role::ADMIN) && !$this->permissions->roleHasPermission($actor->roleId, 'settings.manage_reference_data')) {
             throw new ForbiddenException('Only an administrator can manage priorities.');
         }
     }

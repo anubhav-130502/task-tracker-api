@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Exceptions\ForbiddenException;
 use App\Models\Role;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 
 /**
  * Who may do what to whom.
@@ -15,21 +16,32 @@ use App\Models\User;
  * handles the finer questions it cannot answer — "may a Manager edit an Admin?",
  * "may anyone deactivate themselves?".
  *
- *   Admin    full control over every account
- *   Manager  may list and view everyone, but only create/edit/reset Employees,
- *            and may never delete
- *   Employee no access at all
+ *   Admin                          full control over every account, fixed
+ *   users.manage permission        may list and view everyone, but only
+ *                                  create/edit/reset Employees, never delete
+ *   users.delete permission        may delete any account (subject to the
+ *                                  invariants below)
+ *   Neither                        no access at all
  *
- * Two invariants hold regardless of role:
+ * Manager holds users.manage by default (see the 005_permissions seed); any
+ * role — including a custom one — can be granted either permission from
+ * Settings > Permissions, which is what actually decides the boolean here,
+ * not the role's slug.
+ *
+ * Two invariants hold regardless of role or permission:
  *   1. Nobody may deactivate, delete or demote their own account — that is how
  *      an organisation accidentally locks itself out.
  *   2. The last active Admin cannot be removed, demoted or deactivated.
  */
 final class UserPolicy extends AbstractService
 {
+    public function __construct(private readonly PermissionRepository $permissions)
+    {
+    }
+
     public function assertCanList(User $actor): void
     {
-        if (!$actor->hasRole(Role::ADMIN, Role::MANAGER)) {
+        if (!$this->canManageOrView($actor)) {
             throw new ForbiddenException('You do not have permission to view users.');
         }
     }
@@ -40,7 +52,7 @@ final class UserPolicy extends AbstractService
     }
 
     /**
-     * A Manager may only bring Employees into the system.
+     * A non-Admin manager-permission holder may only bring Employees into the system.
      */
     public function assertCanCreate(User $actor, Role $newRole): void
     {
@@ -48,13 +60,13 @@ final class UserPolicy extends AbstractService
             return;
         }
 
-        if ($actor->hasRole(Role::MANAGER) && $newRole->slug === Role::EMPLOYEE) {
+        if ($this->canManage($actor) && $newRole->slug === Role::EMPLOYEE) {
             return;
         }
 
         throw new ForbiddenException(
-            $actor->hasRole(Role::MANAGER)
-                ? 'Managers can only create Employee accounts.'
+            $this->canManage($actor)
+                ? 'You can only create Employee accounts.'
                 : 'You do not have permission to create users.',
         );
     }
@@ -72,17 +84,17 @@ final class UserPolicy extends AbstractService
             return;
         }
 
-        if (!$actor->hasRole(Role::MANAGER)) {
+        if (!$this->canManage($actor)) {
             throw new ForbiddenException('You do not have permission to edit users.');
         }
 
-        // Managers may only touch Employees, and may not promote them.
+        // A manager-permission holder may only touch Employees, and may not promote them.
         if (!$target->hasRole(Role::EMPLOYEE)) {
-            throw new ForbiddenException('Managers can only edit Employee accounts.');
+            throw new ForbiddenException('You can only edit Employee accounts.');
         }
 
         if ($newRole !== null && $newRole->slug !== Role::EMPLOYEE) {
-            throw new ForbiddenException('Managers cannot change a user to that role.');
+            throw new ForbiddenException('You cannot change a user to that role.');
         }
     }
 
@@ -96,7 +108,7 @@ final class UserPolicy extends AbstractService
             return;
         }
 
-        if ($actor->hasRole(Role::MANAGER) && $target->hasRole(Role::EMPLOYEE)) {
+        if ($this->canManage($actor) && $target->hasRole(Role::EMPLOYEE)) {
             return;
         }
 
@@ -109,8 +121,8 @@ final class UserPolicy extends AbstractService
             throw new ForbiddenException('You cannot delete your own account.');
         }
 
-        if (!$actor->hasRole(Role::ADMIN)) {
-            throw new ForbiddenException('Only administrators can delete users.');
+        if (!$actor->hasRole(Role::ADMIN) && !$this->permissions->roleHasPermission($actor->roleId, 'users.delete')) {
+            throw new ForbiddenException('You do not have permission to delete users.');
         }
     }
 
@@ -120,7 +132,7 @@ final class UserPolicy extends AbstractService
             return;
         }
 
-        if ($actor->hasRole(Role::MANAGER) && $target->hasRole(Role::EMPLOYEE)) {
+        if ($this->canManage($actor) && $target->hasRole(Role::EMPLOYEE)) {
             return;
         }
 
@@ -151,5 +163,22 @@ final class UserPolicy extends AbstractService
                 'This is the last active administrator. Promote another user before making this change.',
             );
         }
+    }
+
+    /**
+     * The restricted, Employees-only tier of user management - granted by
+     * default to Manager, but really keyed off the users.manage permission
+     * so any role (including a custom one) can be given it.
+     */
+    private function canManage(User $actor): bool
+    {
+        return $this->permissions->roleHasPermission($actor->roleId, 'users.manage');
+    }
+
+    private function canManageOrView(User $actor): bool
+    {
+        return $actor->hasRole(Role::ADMIN)
+            || $this->canManage($actor)
+            || $this->permissions->roleHasPermission($actor->roleId, 'users.view');
     }
 }

@@ -7,14 +7,16 @@ namespace App\Services;
 use App\Exceptions\ForbiddenException;
 use App\Models\Role;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 use App\Repositories\SettingsRepository;
 use Throwable;
 
 /**
  * DB-backed settings that used to be .env-only: SMTP and general
- * application config. Admin-only throughout - these affect every user
- * (what emails look like, how the app identifies itself), not one caller's
- * own preferences the way Theme is.
+ * application config. Gated on the settings.manage_app permission throughout
+ * (Admin always has it) - these affect every user (what emails look like,
+ * how the app identifies itself), not one caller's own preferences the way
+ * Theme is.
  *
  * .env still supplies the STARTING values (see the *_DEFAULTS constants,
  * sourced from config/settings.php at construction) so a fresh install
@@ -26,6 +28,7 @@ final class SettingsService extends AbstractService
     public function __construct(
         private readonly SettingsRepository $settings,
         private readonly MailService $mail,
+        private readonly PermissionRepository $permissions,
         private readonly array $smtpDefaults,
         private readonly array $appDefaults,
     ) {
@@ -138,7 +141,7 @@ final class SettingsService extends AbstractService
 
     private function assertIsAdmin(User $actor): void
     {
-        if (!$actor->hasRole(Role::ADMIN)) {
+        if (!$actor->hasRole(Role::ADMIN) && !$this->permissions->roleHasPermission($actor->roleId, 'settings.manage_app')) {
             throw new ForbiddenException('Only an administrator can manage settings.');
         }
     }

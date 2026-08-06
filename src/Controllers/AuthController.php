@@ -6,6 +6,7 @@ namespace App\Controllers;
 
 use App\Helpers\RequestContext;
 use App\Middleware\AuthMiddleware;
+use App\Models\User;
 use App\Services\AuthService;
 use App\Validators\LoginRequestValidator;
 use App\Validators\LogoutRequestValidator;
@@ -46,7 +47,7 @@ final class AuthController extends AbstractController
 
         return $this->ok(
             $response,
-            $result['tokens'] + ['user' => $result['user']->toArray()],
+            $result['tokens'] + ['user' => $this->userPayload($result['user'])],
             'Signed in successfully.',
         );
     }
@@ -69,7 +70,7 @@ final class AuthController extends AbstractController
 
         return $this->ok(
             $response,
-            $result['tokens'] + ['user' => $result['user']->toArray()],
+            $result['tokens'] + ['user' => $this->userPayload($result['user'])],
             'Session refreshed.',
         );
     }
@@ -100,8 +101,20 @@ final class AuthController extends AbstractController
     {
         return $this->ok(
             $response,
-            ['user' => AuthMiddleware::user($request)->toArray()],
+            ['user' => $this->userPayload(AuthMiddleware::user($request))],
             'Current user retrieved.',
         );
+    }
+
+    /**
+     * The user, plus the capability keys their role has been granted -
+     * lets the frontend show admin-adjacent UI to a non-Admin role that's
+     * been given specific access, not just to Admin itself.
+     *
+     * @return array<string, mixed>
+     */
+    private function userPayload(User $user): array
+    {
+        return $user->toArray() + ['permissions' => $this->authService->permissionsFor($user)];
     }
 }

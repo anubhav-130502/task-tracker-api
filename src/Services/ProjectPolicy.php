@@ -8,6 +8,7 @@ use App\Exceptions\ForbiddenException;
 use App\Models\Project;
 use App\Models\Role;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 
 /**
  * Who may do what to a project.
@@ -22,16 +23,23 @@ use App\Models\User;
  * Note the distinction that makes this worth a separate class: a user's global
  * role and their role *within a project* are different things. A global
  * Employee can be the Manager of one project, and a global Manager is not
- * automatically able to touch a project they have nothing to do with.
+ * automatically able to touch a project they have nothing to do with — UNLESS
+ * their role has been granted the matching global permission (projects.create/
+ * edit/delete/manage_members, see Settings > Permissions), which reaches
+ * every project, not just ones they're already a member of.
  */
 final class ProjectPolicy extends AbstractService
 {
+    public function __construct(private readonly PermissionRepository $permissions)
+    {
+    }
+
     /**
-     * Only Admins and Managers may start new projects.
+     * Only Admins, and roles granted projects.create, may start new projects.
      */
     public function assertCanCreate(User $actor): void
     {
-        if (!$actor->hasRole(Role::ADMIN, Role::MANAGER)) {
+        if (!$this->isAdmin($actor) && !$this->permissions->roleHasPermission($actor->roleId, 'projects.create')) {
             throw new ForbiddenException('You do not have permission to create projects.');
         }
     }
@@ -63,7 +71,7 @@ final class ProjectPolicy extends AbstractService
 
     public function assertCanUpdate(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole) || $this->hasGlobal($actor, 'projects.edit')) {
             return;
         }
 
@@ -76,7 +84,7 @@ final class ProjectPolicy extends AbstractService
      */
     public function assertCanArchive(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole) || $this->hasGlobal($actor, 'projects.edit')) {
             return;
         }
 
@@ -84,12 +92,13 @@ final class ProjectPolicy extends AbstractService
     }
 
     /**
-     * Deletion is deliberately narrower than editing: only an Admin or the
-     * owner. A project manager can archive, which covers the common case.
+     * Deletion is deliberately narrower than editing: only an Admin, the
+     * owner, or a role granted projects.delete. A project manager can
+     * archive, which covers the common case.
      */
     public function assertCanDelete(User $actor, Project $project): void
     {
-        if ($this->isAdmin($actor) || $this->owns($actor, $project)) {
+        if ($this->isAdmin($actor) || $this->owns($actor, $project) || $this->hasGlobal($actor, 'projects.delete')) {
             return;
         }
 
@@ -98,7 +107,7 @@ final class ProjectPolicy extends AbstractService
 
     public function assertCanManageMembers(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->canManage($actor, $project, $projectRole)) {
+        if ($this->canManage($actor, $project, $projectRole) || $this->hasGlobal($actor, 'projects.manage_members')) {
             return;
         }
 
@@ -141,6 +150,18 @@ final class ProjectPolicy extends AbstractService
         return $this->isAdmin($actor)
             || $this->owns($actor, $project)
             || $projectRole === Role::MANAGER;
+    }
+
+    /**
+     * Whether $actor's role has been granted $key globally (Settings >
+     * Permissions) - reaches every project, unlike canManage()'s ownership/
+     * project-role checks. Public so BoardPolicy can apply the same
+     * "board management = project management" global override it already
+     * shares canManage() for.
+     */
+    public function hasGlobal(User $actor, string $key): bool
+    {
+        return $this->permissions->roleHasPermission($actor->roleId, $key);
     }
 
     private function isAdmin(User $actor): bool

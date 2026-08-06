@@ -8,6 +8,7 @@ use App\Exceptions\ForbiddenException;
 use App\Exceptions\TooManyRequestsException;
 use App\Exceptions\UnauthorizedException;
 use App\Models\User;
+use App\Repositories\PermissionRepository;
 use App\Repositories\RefreshTokenRepository;
 use App\Repositories\UserRepository;
 use Psr\Log\LoggerInterface;
@@ -32,10 +33,26 @@ final class AuthService extends AbstractService
         private readonly PasswordService $passwords,
         private readonly LoggerInterface $logger,
         private readonly RateLimiterService $rateLimiter,
+        private readonly PermissionRepository $permissions,
         private readonly int $loginMaxAttemptsPerAccount,
         private readonly int $loginMaxAttemptsPerIp,
         private readonly int $loginThrottleWindow,
     ) {
+    }
+
+    /**
+     * Which of the fixed capability catalog this user's role has been
+     * granted - lets the frontend show/hide admin-adjacent UI (Settings tabs,
+     * etc.) for a non-Admin role that's been given specific access, not just
+     * for Admin itself. Always empty for Admin: it's never stored in
+     * role_permissions (it has everything implicitly), and the frontend
+     * checks the Admin role directly rather than relying on this list.
+     *
+     * @return list<string>
+     */
+    public function permissionsFor(User $user): array
+    {
+        return $this->permissions->keysForRole($user->roleId);
     }
 
     /**

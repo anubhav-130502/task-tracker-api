@@ -72,8 +72,11 @@ return static function (App $app): void {
         });
 
         // ---- User administration -------------------------------------------
-        // LIFO: AuthMiddleware is added last so it runs FIRST and supplies the
-        // user that RoleMiddleware then checks. Employees never reach these.
+        // No role gate here: UserPolicy decides, via the users.view/users.manage/
+        // users.delete permissions (Settings > Permissions) plus Admin's fixed
+        // full access - the same shape as /projects, /boards and /tasks below.
+        // A route-level RoleMiddleware gate would silently block a role that
+        // was just granted one of those permissions before UserPolicy ever runs.
         $group->group('/users', function (RouteCollectorProxy $users): void {
             $users->get('', [UserController::class, 'index']);
             $users->post('', [UserController::class, 'store']);
@@ -84,9 +87,7 @@ return static function (App $app): void {
             $users->patch('/{id:[0-9]+}/deactivate', [UserController::class, 'deactivate']);
             $users->patch('/{id:[0-9]+}/restore', [UserController::class, 'restore']);
             $users->post('/{id:[0-9]+}/reset-password', [UserController::class, 'resetPassword']);
-        })
-            ->add(RoleMiddleware::allow('admin', 'manager'))
-            ->add(AuthMiddleware::class);
+        })->add(AuthMiddleware::class);
 
         // ---- Projects -------------------------------------------------------
         // Open to every authenticated user: ProjectPolicy decides per project
@@ -207,74 +208,60 @@ return static function (App $app): void {
 
         // ---- Roles ---------------------------------------------------------
         // GET stays open to every signed-in user (it backs the role picker on
-        // the user form); every mutation is admin-only (see RoleService) and
-        // gated again here for defence in depth, matching /users.
+        // the user form). Mutations require the settings.manage_reference_data
+        // permission (Admin always has it) - checked in RoleService, not here:
+        // a route-level admin-only gate would block a role that was just
+        // granted that permission from Settings > Permissions.
         $group->group('/roles', function (RouteCollectorProxy $roles): void {
-            $roles->get('', [RoleController::class, 'index'])->add(AuthMiddleware::class);
-
-            $roles->post('', [RoleController::class, 'store'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-            $roles->put('/{id:[0-9]+}', [RoleController::class, 'update'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-            $roles->delete('/{id:[0-9]+}', [RoleController::class, 'destroy'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-        });
+            $roles->get('', [RoleController::class, 'index']);
+            $roles->post('', [RoleController::class, 'store']);
+            $roles->put('/{id:[0-9]+}', [RoleController::class, 'update']);
+            $roles->delete('/{id:[0-9]+}', [RoleController::class, 'destroy']);
+        })->add(AuthMiddleware::class);
 
         // ---- Priorities ------------------------------------------------------
         // Same shape as /roles: GET open (the task priority picker needs it),
-        // every mutation admin-only.
+        // mutations gated on settings.manage_reference_data in PriorityService.
         $group->group('/priorities', function (RouteCollectorProxy $priorities): void {
-            $priorities->get('', [PriorityController::class, 'index'])->add(AuthMiddleware::class);
-
-            $priorities->post('', [PriorityController::class, 'store'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-            $priorities->put('/{id:[0-9]+}', [PriorityController::class, 'update'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-            $priorities->delete('/{id:[0-9]+}', [PriorityController::class, 'destroy'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-        });
+            $priorities->get('', [PriorityController::class, 'index']);
+            $priorities->post('', [PriorityController::class, 'store']);
+            $priorities->put('/{id:[0-9]+}', [PriorityController::class, 'update']);
+            $priorities->delete('/{id:[0-9]+}', [PriorityController::class, 'destroy']);
+        })->add(AuthMiddleware::class);
 
         // ---- Status templates --------------------------------------------------
         // The column sets a new board's board_statuses are copied from (see
         // BoardStatusRepository::seedDefaultsFor). Same shape again: GET open,
-        // mutations admin-only.
+        // mutations gated on settings.manage_reference_data in StatusTemplateService.
         $group->group('/status-templates', function (RouteCollectorProxy $templates): void {
-            $templates->get('', [StatusTemplateController::class, 'index'])->add(AuthMiddleware::class);
-
-            $templates->post('', [StatusTemplateController::class, 'store'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-            $templates->put('/{id:[0-9]+}', [StatusTemplateController::class, 'update'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-            $templates->delete('/{id:[0-9]+}', [StatusTemplateController::class, 'destroy'])
-                ->add(RoleMiddleware::allow('admin'))
-                ->add(AuthMiddleware::class);
-        });
+            $templates->get('', [StatusTemplateController::class, 'index']);
+            $templates->post('', [StatusTemplateController::class, 'store']);
+            $templates->put('/{id:[0-9]+}', [StatusTemplateController::class, 'update']);
+            $templates->delete('/{id:[0-9]+}', [StatusTemplateController::class, 'destroy']);
+        })->add(AuthMiddleware::class);
 
         // ---- Settings (SMTP + application) -------------------------------------
-        // Entirely admin-only - shared config, not a per-user preference (Theme
-        // and Profile, the other two Settings-page tabs, need no API of their
-        // own: Theme is client-only local storage, Profile already has one).
+        // Gated on the settings.manage_app permission in SettingsService (Admin
+        // always has it) - not a route-level role gate, for the same reason as
+        // /roles above. Not a per-user preference either way (Theme and Profile,
+        // the other two Settings-page tabs, need no API of their own: Theme is
+        // client-only local storage, Profile already has one).
         $group->group('/settings', function (RouteCollectorProxy $settings): void {
             $settings->get('/smtp', [SettingsController::class, 'showSmtp']);
             $settings->put('/smtp', [SettingsController::class, 'updateSmtp']);
             $settings->post('/smtp/test', [SettingsController::class, 'testSmtp']);
             $settings->get('/application', [SettingsController::class, 'showApplication']);
             $settings->put('/application', [SettingsController::class, 'updateApplication']);
-        })
+        })->add(AuthMiddleware::class);
+
+        // Capability reference + editable grants for the Settings > Permissions
+        // tab. GET is admin-only (enforced in PermissionService, matching
+        // /users and /reports/employee-workload); the PUT is nested under
+        // /roles since a grant set belongs to exactly one role.
+        $group->get('/permissions', [PermissionController::class, 'index'])->add(AuthMiddleware::class);
+        $group->put('/roles/{id:[0-9]+}/permissions', [PermissionController::class, 'updateForRole'])
             ->add(RoleMiddleware::allow('admin'))
             ->add(AuthMiddleware::class);
-
-        // Read-only capability reference for the Settings > Permissions tab -
-        // see PermissionController for why this is not an editable grid.
-        $group->get('/permissions', [PermissionController::class, 'index'])->add(AuthMiddleware::class);
 
         // Feature routes go here.
     });

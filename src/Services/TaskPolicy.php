@@ -57,7 +57,8 @@ final class TaskPolicy extends AbstractService
 
     public function assertCanDelete(User $actor, Project $project, ?string $projectRole): void
     {
-        if ($this->projectPolicy->canManage($actor, $project, $projectRole)) {
+        if ($this->projectPolicy->canManage($actor, $project, $projectRole)
+            || $this->projectPolicy->hasGlobal($actor, 'tasks.delete')) {
             return;
         }
 

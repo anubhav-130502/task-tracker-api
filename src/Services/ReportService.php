@@ -166,6 +166,6 @@ final class ReportService extends AbstractService
 
     private function isWorkloadAllowed(User $actor): bool
     {
-        return $actor->hasRole(Role::ADMIN, Role::MANAGER);
+        return $actor->hasRole(Role::ADMIN) || $this->projectPolicy->hasGlobal($actor, 'reports.workload');
     }
 }

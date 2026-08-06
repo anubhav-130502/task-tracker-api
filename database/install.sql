@@ -4,8 +4,8 @@
 --  GENERATED FILE - do not edit by hand.
 --  Rebuild with: php bin/build-install-sql.php
 --
---  Generated: 2026-08-03 11:36:22 UTC
---  Contents:  17 tables, reference data, demo workspace
+--  Generated: 2026-08-06 10:36:01 UTC
+--  Contents:  22 tables, reference data, demo workspace
 --
 --  Import via phpMyAdmin: Import tab -> choose this file -> Go
 --  Import via CLI:        mysql -u root -p < database/install.sql
@@ -535,6 +535,76 @@ CREATE TABLE board_members (
   COLLATE = utf8mb4_unicode_ci
   ROW_FORMAT = DYNAMIC;
 
+-- 019_add_comments_fulltext_index.sql
+ALTER TABLE comments ADD FULLTEXT KEY ft_comments_search (body);
+
+-- 020_create_settings_table.sql
+CREATE TABLE settings (
+    id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `key`      VARCHAR(100)    NOT NULL,
+    `value`    TEXT                NULL,
+    updated_by BIGINT UNSIGNED     NULL DEFAULT NULL,
+    created_at TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_settings_key (`key`),
+    KEY idx_settings_updated_by (updated_by),
+    CONSTRAINT fk_settings_updated_by FOREIGN KEY (updated_by) REFERENCES users (id)
+        ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
+-- 021_create_rate_limits_table.sql
+CREATE TABLE rate_limits (
+    id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    bucket_key        VARCHAR(191)    NOT NULL,
+    attempts          INT UNSIGNED    NOT NULL DEFAULT 1,
+    window_started_at TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_rate_limits_bucket_key (bucket_key)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
+-- 022_create_permissions_table.sql
+CREATE TABLE permissions (
+    id          SMALLINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    group_name  VARCHAR(60)       NOT NULL,
+    `key`       VARCHAR(80)       NOT NULL,
+    label       VARCHAR(150)      NOT NULL,
+    description VARCHAR(255)          NULL DEFAULT NULL,
+    sort_order  SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    created_at  TIMESTAMP         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_permissions_key (`key`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
+-- 023_create_role_permissions_table.sql
+CREATE TABLE role_permissions (
+    role_id       TINYINT UNSIGNED  NOT NULL,
+    permission_id SMALLINT UNSIGNED NOT NULL,
+    granted_at    TIMESTAMP         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    granted_by    BIGINT UNSIGNED       NULL DEFAULT NULL,
+    PRIMARY KEY (role_id, permission_id),
+    KEY idx_role_permissions_permission (permission_id),
+    CONSTRAINT fk_role_permissions_role FOREIGN KEY (role_id) REFERENCES roles (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_role_permissions_permission FOREIGN KEY (permission_id) REFERENCES permissions (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_role_permissions_granted_by FOREIGN KEY (granted_by) REFERENCES users (id)
+        ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
 -- -------------------------------------------------------------------------
 --  REFERENCE DATA (roles, priorities, default board statuses)
 -- -------------------------------------------------------------------------
@@ -735,6 +805,33 @@ WHERE NOT EXISTS (
     SELECT 1 FROM notifications WHERE user_id = @manager_id AND task_id = @task1 AND type = 'task.completed'
 );
 
+-- 005_permissions.sql
+INSERT INTO permissions (group_name, `key`, label, description, sort_order) VALUES
+    ('Users', 'users.view', 'View the user directory', 'Browse and search every account.', 10),
+    ('Users', 'users.manage', 'Create and edit users', 'Create accounts, edit details, activate/suspend, and reset passwords. Limited to Employee accounts unless the role is Admin.', 20),
+    ('Users', 'users.delete', 'Delete users', '', 30),
+    ('Projects', 'projects.create', 'Create a project', '', 10),
+    ('Projects', 'projects.edit', 'Edit any project', 'In addition to a project''s own owner and project-level Manager, who can always edit it.', 20),
+    ('Projects', 'projects.manage_members', 'Manage members on any project', 'In addition to a project''s own owner and project-level Manager.', 30),
+    ('Projects', 'projects.delete', 'Delete any project', 'In addition to a project''s own owner, who can always delete it.', 40),
+    ('Boards & Tasks', 'tasks.delete', 'Delete any task', 'In addition to a project''s own owner and project-level Manager.', 10),
+    ('Boards & Tasks', 'comments.moderate', 'Edit or delete anyone''s comment', 'Everyone may edit or delete their own comment regardless of this permission.', 20),
+    ('Reports', 'reports.workload', 'View the Employee Workload report', 'Shows every teammate''s workload by name.', 10),
+    ('Settings', 'settings.manage_reference_data', 'Manage roles, priorities & board statuses', '', 10),
+    ('Settings', 'settings.manage_app', 'Manage SMTP & application settings', '', 20)
+ON DUPLICATE KEY UPDATE
+    group_name  = VALUES(group_name),
+    label       = VALUES(label),
+    description = VALUES(description),
+    sort_order  = VALUES(sort_order);
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM roles r
+JOIN permissions p ON (
+    (r.slug = 'manager' AND p.`key` IN ('users.view', 'users.manage', 'projects.create', 'reports.workload'))
+)
+ON DUPLICATE KEY UPDATE granted_at = granted_at;
+
 -- -------------------------------------------------------------------------
 --  MIGRATION BOOKKEEPING
 --  Marks every migration as applied so the CLI stays in sync with a
@@ -769,7 +866,12 @@ INSERT INTO migrations (migration, batch) VALUES
     ('015_create_attachments_table.sql', 1),
     ('016_create_activity_logs_table.sql', 1),
     ('017_create_notifications_table.sql', 1),
-    ('018_create_board_members_table.sql', 1)
+    ('018_create_board_members_table.sql', 1),
+    ('019_add_comments_fulltext_index.sql', 1),
+    ('020_create_settings_table.sql', 1),
+    ('021_create_rate_limits_table.sql', 1),
+    ('022_create_permissions_table.sql', 1),
+    ('023_create_role_permissions_table.sql', 1)
 ON DUPLICATE KEY UPDATE batch = VALUES(batch);
 
 SET FOREIGN_KEY_CHECKS = 1;

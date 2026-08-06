@@ -7,6 +7,7 @@ use App\Controllers\PasswordController;
 use App\Database\Database;
 use App\Middleware\CorsMiddleware;
 use App\Repositories\PasswordResetRepository;
+use App\Repositories\PermissionRepository;
 use App\Repositories\RefreshTokenRepository;
 use App\Repositories\SettingsRepository;
 use App\Repositories\UserRepository;
@@ -75,6 +76,7 @@ return [
             $c->get(PasswordService::class),
             $c->get(LoggerInterface::class),
             $c->get(RateLimiterService::class),
+            $c->get(PermissionRepository::class),
             $security['login_max_attempts_per_account'],
             $security['login_max_attempts_per_ip'],
             $security['throttle_window'],
@@ -124,6 +126,7 @@ return [
         return new SettingsService(
             $c->get(SettingsRepository::class),
             $c->get(MailService::class),
+            $c->get(PermissionRepository::class),
             $mail,
             [
                 'name'          => $app['name'],
