@@ -13,11 +13,12 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Sends the six notification emails the product defines: a task was
- * assigned, reassigned, or completed; a comment was added; someone was
- * mentioned; a due date changed. Every public method here corresponds to
- * exactly one of those events and is called from TaskService or
- * CommentService right after the triggering change is persisted.
+ * Sends every notification email the product defines: a task was assigned,
+ * reassigned, or completed; a comment was added; someone was mentioned; a
+ * due date changed; a password reset was requested. Every public method
+ * here corresponds to exactly one of those events and is called from
+ * TaskService, CommentService or PasswordResetService right after the
+ * triggering change is persisted.
  *
  * A failed or misconfigured mailer must never break the request that
  * triggered it - assigning a task has to succeed whether or not the email
@@ -120,17 +121,48 @@ final class MailService extends AbstractService
 
         $name = trim((string) ($recipient['full_name'] ?? '')) ?: $email;
 
-        $payload = $data + [
-            'subject'        => $subject,
+        $this->dispatch($email, $name, $subject, $template, $data + [
             'recipient_name' => $name,
             'task_key'       => $task->taskKey,
             'task_title'     => $task->title,
             'task_url'       => sprintf('%s/projects/%d/boards/%d', $this->settings['frontend_url'], $task->projectId, $task->boardId),
             'app_name'       => (string) ($this->settings['from_name'] ?: 'Task Tracker'),
-        ];
+        ]);
+    }
 
+    /**
+     * The one mail trigger with no Task behind it - called from
+     * PasswordResetService::requestReset() right after a reset token is
+     * issued. Same failure-never-propagates contract as send(): a broken
+     * mailer must not stop the caller from getting its (always-successful,
+     * enumeration-safe) response.
+     */
+    public function sendPasswordReset(User $user, string $token): void
+    {
+        $email = trim($user->email);
+
+        if ($email === '') {
+            return;
+        }
+
+        $name = $this->displayName($user);
+
+        $this->dispatch($email, $name, 'Reset your password', 'password-reset', [
+            'recipient_name' => $name,
+            'reset_url'      => sprintf('%s/reset-password?token=%s', $this->settings['frontend_url'], $token),
+            'app_name'       => (string) ($this->settings['from_name'] ?: 'Task Tracker'),
+            'footer_note'    => 'You\'re receiving this because a password reset was requested for your account. '
+                . 'If you did not request this, you can safely ignore this email.',
+        ]);
+    }
+
+    /**
+     * @param array<string, string> $data
+     */
+    private function dispatch(string $email, string $name, string $subject, string $template, array $data): void
+    {
         try {
-            $html = $this->render($template, $payload);
+            $html = $this->render($template, $data + ['subject' => $subject]);
         } catch (Throwable $e) {
             $this->logger->error('Failed to render mail template', [
                 'template' => $template,

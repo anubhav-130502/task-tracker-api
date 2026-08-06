@@ -26,6 +26,7 @@ final class PasswordResetService extends AbstractService
         private readonly PasswordResetRepository $resets,
         private readonly PasswordService $passwords,
         private readonly AuthService $auth,
+        private readonly MailService $mail,
         private readonly LoggerInterface $logger,
         private readonly int $tokenTtl,
         private readonly int $throttleSeconds,
@@ -83,6 +84,8 @@ final class PasswordResetService extends AbstractService
             ipAddress: $ip,
             userAgent: $userAgent,
         );
+
+        $this->mail->sendPasswordReset($user, $token);
 
         $this->logger->info('Password reset token issued', ['user_id' => $user->id, 'ip' => $ip]);
 

@@ -11,6 +11,9 @@
  *                       printed as-is, not through e().
  * @var string $subject
  * @var string $app_name
+ * @var string $footer_note Optional. Defaults to the task-activity footer
+ *                           below when the sending template doesn't set one
+ *                           (e.g. password-reset.php, which isn't about a task).
  */
 ?>
 <!DOCTYPE html>
@@ -40,8 +43,12 @@
           <tr>
             <td style="padding:18px 32px;border-top:1px solid #e7e9f3;">
               <p style="margin:0;color:#8b90ab;font-size:12px;line-height:1.6;">
-                You're receiving this because of activity on a task you're involved with in
-                <?= e($app_name ?? 'Task Tracker') ?>.
+                <?php if (isset($footer_note)): ?>
+                  <?= e($footer_note) ?>
+                <?php else: ?>
+                  You're receiving this because of activity on a task you're involved with in
+                  <?= e($app_name ?? 'Task Tracker') ?>.
+                <?php endif; ?>
               </p>
             </td>
           </tr>

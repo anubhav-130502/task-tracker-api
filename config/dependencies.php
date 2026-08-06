@@ -91,6 +91,7 @@ return [
             $c->get(PasswordResetRepository::class),
             $c->get(PasswordService::class),
             $c->get(AuthService::class),
+            $c->get(MailService::class),
             $c->get(LoggerInterface::class),
             $security['password_reset_ttl'],
             $security['password_reset_throttle'],
