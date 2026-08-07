@@ -472,16 +472,18 @@ final class TaskService extends AbstractService
 
     /**
      * Emails out a status change (see move()): the assignee always hears
-     * about it, and one tier of escalation is layered on top depending on
-     * who made the move -
+     * about it, every admin always hears about it, and a project manager is
+     * additionally notified when the move was made by an employee or an
+     * admin (not needed when a manager made it - admins already cover that
+     * case via the unconditional admin notify) -
      *
-     *   Employee moved it        -> also notify the project's manager(s)
-     *   Project manager moved it -> also notify every admin
-     *   Admin moved it           -> also notify the project's manager(s)
+     *   Employee moved it        -> assignee + every admin + the project's manager(s)
+     *   Project manager moved it -> assignee + every admin
+     *   Admin moved it           -> assignee + every admin + the project's manager(s)
      *
      * The actor is never mailed about their own action, and each person is
      * mailed at most once even if they qualify under more than one rule
-     * (e.g. a manager who is also the assignee).
+     * (e.g. an admin who is also the assignee).
      */
     private function notifyStatusChange(User $actor, Project $project, Task $task, string $fromStatusName, string $toStatusName): void
     {
@@ -491,15 +493,19 @@ final class TaskService extends AbstractService
             $recipients[$task->assignee['id']] = $task->assignee;
         }
 
-        $escalation = match ($this->actorRoleFor($actor, $project)) {
-            Role::EMPLOYEE => $this->projectMembers->managers($project->id),
-            Role::MANAGER  => $this->users->activeAdmins(),
-            Role::ADMIN    => $this->projectMembers->managers($project->id),
-        };
+        foreach ($this->users->activeAdmins() as $admin) {
+            if ((int) $admin['id'] !== $actor->id) {
+                $recipients[$admin['id']] = $admin;
+            }
+        }
 
-        foreach ($escalation as $person) {
-            if ((int) $person['id'] !== $actor->id) {
-                $recipients[$person['id']] = $person;
+        $actorRole = $this->actorRoleFor($actor, $project);
+
+        if ($actorRole === Role::EMPLOYEE || $actorRole === Role::ADMIN) {
+            foreach ($this->projectMembers->managers($project->id) as $manager) {
+                if ((int) $manager['id'] !== $actor->id) {
+                    $recipients[$manager['id']] = $manager;
+                }
             }
         }
 
