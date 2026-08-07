@@ -262,4 +262,20 @@ final class UserRepository extends AbstractRepository
 
         return (int) $this->fetchColumn($sql, $bindings);
     }
+
+    /**
+     * Every active admin - the "escalate to admin" recipient set for events
+     * with no single natural project owner (see TaskService::move).
+     *
+     * @return list<array{id:int, email:string, full_name:string}>
+     */
+    public function activeAdmins(): array
+    {
+        return $this->fetchAll(
+            "SELECT u.id, u.email, TRIM(CONCAT(u.first_name, ' ', u.last_name)) AS full_name
+             FROM users u
+             INNER JOIN roles r ON r.id = u.role_id
+             WHERE r.slug = 'admin' AND u.status = 'active' AND u.deleted_at IS NULL",
+        );
+    }
 }

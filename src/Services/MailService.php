@@ -74,6 +74,23 @@ final class MailService extends AbstractService
     /**
      * @param array{email?: string, full_name?: string} $recipient
      */
+    public function sendTaskStatusChanged(
+        array $recipient,
+        Task $task,
+        User $actor,
+        string $previousStatusName,
+        string $newStatusName,
+    ): void {
+        $this->send($recipient, $task, sprintf('%s moved to %s', $task->taskKey, $newStatusName), 'task-status-changed', [
+            'actor_name'      => $this->displayName($actor),
+            'previous_status' => $previousStatusName,
+            'new_status'      => $newStatusName,
+        ]);
+    }
+
+    /**
+     * @param array{email?: string, full_name?: string} $recipient
+     */
     public function sendCommentAdded(array $recipient, Task $task, User $actor, string $commentBody): void
     {
         $this->send($recipient, $task, sprintf('New comment on %s', $task->taskKey), 'comment-added', [

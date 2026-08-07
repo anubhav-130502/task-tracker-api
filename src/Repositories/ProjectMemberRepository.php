@@ -93,6 +93,25 @@ final class ProjectMemberRepository extends AbstractRepository
     }
 
     /**
+     * Every active manager of a project - the "notify the project manager"
+     * recipient set for task status-change emails (see TaskService::move).
+     *
+     * @return list<array{id:int, email:string, full_name:string}>
+     */
+    public function managers(int $projectId): array
+    {
+        return $this->fetchAll(
+            "SELECT u.id, u.email, TRIM(CONCAT(u.first_name, ' ', u.last_name)) AS full_name
+             FROM project_members pm
+             INNER JOIN users u ON u.id = pm.user_id
+             INNER JOIN roles r ON r.id = pm.role_id
+             WHERE pm.project_id = :project AND r.slug = 'manager'
+                   AND u.status = 'active' AND u.deleted_at IS NULL",
+            ['project' => $projectId],
+        );
+    }
+
+    /**
      * Tasks assigned to a member, used to warn before removing them.
      */
     public function assignedTaskCount(int $projectId, int $userId): int

@@ -11,6 +11,7 @@ use App\Helpers\Uuid;
 use App\Models\Attachment;
 use App\Models\Board;
 use App\Models\Project;
+use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
 use App\Repositories\ActivityLogRepository;
@@ -24,6 +25,7 @@ use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
 use App\Repositories\TaskLabelRepository;
 use App\Repositories\TaskRepository;
+use App\Repositories\UserRepository;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Log\LoggerInterface;
 
@@ -90,6 +92,7 @@ final class TaskService extends AbstractService
         private readonly AttachmentRepository $attachments,
         private readonly ActivityLogRepository $activityLogs,
         private readonly NotificationRepository $notifications,
+        private readonly UserRepository $users,
         private readonly MailService $mail,
         private readonly TaskPolicy $policy,
         private readonly LoggerInterface $logger,
@@ -467,6 +470,68 @@ final class TaskService extends AbstractService
         return array_values($recipients);
     }
 
+    /**
+     * Emails out a status change (see move()): the assignee always hears
+     * about it, and one tier of escalation is layered on top depending on
+     * who made the move -
+     *
+     *   Employee moved it        -> also notify the project's manager(s)
+     *   Project manager moved it -> also notify every admin
+     *   Admin moved it           -> also notify the project's manager(s)
+     *
+     * The actor is never mailed about their own action, and each person is
+     * mailed at most once even if they qualify under more than one rule
+     * (e.g. a manager who is also the assignee).
+     */
+    private function notifyStatusChange(User $actor, Project $project, Task $task, string $fromStatusName, string $toStatusName): void
+    {
+        $recipients = [];
+
+        if ($task->assignee !== null && (int) $task->assignee['id'] !== $actor->id) {
+            $recipients[$task->assignee['id']] = $task->assignee;
+        }
+
+        $escalation = match ($this->actorRoleFor($actor, $project)) {
+            Role::EMPLOYEE => $this->projectMembers->managers($project->id),
+            Role::MANAGER  => $this->users->activeAdmins(),
+            Role::ADMIN    => $this->projectMembers->managers($project->id),
+        };
+
+        foreach ($escalation as $person) {
+            if ((int) $person['id'] !== $actor->id) {
+                $recipients[$person['id']] = $person;
+            }
+        }
+
+        foreach ($recipients as $recipient) {
+            $this->notifications->create(
+                (int) $recipient['id'],
+                $actor->id,
+                $project->id,
+                $task->id,
+                'task.status_changed',
+                sprintf('%s moved from %s to %s', $task->taskKey, $fromStatusName, $toStatusName),
+                $task->title,
+            );
+            $this->mail->sendTaskStatusChanged($recipient, $task, $actor, $fromStatusName, $toStatusName);
+        }
+    }
+
+    /**
+     * The tier that decides who gets escalated to in notifyStatusChange():
+     * a global admin always counts as Admin; otherwise it is the actor's
+     * role WITHIN this project (Manager or Employee, defaulting to Employee
+     * for a member with no specific project role).
+     */
+    private function actorRoleFor(User $actor, Project $project): string
+    {
+        if ($actor->hasRole(Role::ADMIN)) {
+            return Role::ADMIN;
+        }
+
+        return $this->projectRoleOf($project, $actor) === Role::MANAGER ? Role::MANAGER : Role::EMPLOYEE;
+    }
+
     private function displayName(User $user): string
     {
         return trim($user->firstName . ' ' . $user->lastName) ?: $user->email;
@@ -540,6 +605,10 @@ final class TaskService extends AbstractService
         }
 
         $updated = $this->requireTask($task->id);
+
+        if ($sourceStatusId !== $targetStatusId) {
+            $this->notifyStatusChange($actor, $project, $updated, $sourceStatus['name'], $targetStatus['name']);
+        }
 
         if (!$sourceStatus['is_final'] && $targetStatus['is_final']) {
             foreach ($this->watcherRecipients($updated, $actor) as $recipient) {
