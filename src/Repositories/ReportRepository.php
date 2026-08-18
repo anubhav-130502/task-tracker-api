@@ -105,47 +105,89 @@ final class ReportRepository extends AbstractRepository
     }
 
     /**
+     * Maps the client's `sort` value (see ReportRequestValidator) to a real
+     * SQL expression - never interpolate the client's own string, whitelist
+     * through this instead.
+     *
+     * @var array<string, string>
+     */
+    private const SORTABLE = [
+        'key'       => 't.task_number',
+        'title'     => 't.title',
+        'project'   => 'p.name',
+        'status'    => 'bs.name',
+        'priority'  => 'pr.level',
+        'assignee'  => 'au.first_name, au.last_name',
+        'due'       => 't.due_date',
+        'completed' => 't.completed_at',
+    ];
+
+    /**
      * @return array{items: list<array<string, mixed>>, total: int}
      */
-    public function completedTasks(?int $visibleToUserId, ?int $projectId, int $page, int $perPage): array
-    {
+    public function completedTasks(
+        ?int $visibleToUserId,
+        ?int $projectId,
+        int $page,
+        int $perPage,
+        ?string $sort = null,
+        string $direction = 'asc',
+    ): array {
         return $this->tasksReport(
             statusCondition: "bs.category = 'done'",
-            orderBy: 't.completed_at DESC, t.id DESC',
+            defaultOrderBy: 't.completed_at DESC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,
             page: $page,
             perPage: $perPage,
+            sort: $sort,
+            direction: $direction,
         );
     }
 
     /**
      * @return array{items: list<array<string, mixed>>, total: int}
      */
-    public function pendingTasks(?int $visibleToUserId, ?int $projectId, int $page, int $perPage): array
-    {
+    public function pendingTasks(
+        ?int $visibleToUserId,
+        ?int $projectId,
+        int $page,
+        int $perPage,
+        ?string $sort = null,
+        string $direction = 'asc',
+    ): array {
         return $this->tasksReport(
             statusCondition: "bs.category <> 'done'",
-            orderBy: 't.due_date IS NULL, t.due_date ASC, t.id DESC',
+            defaultOrderBy: 't.due_date IS NULL, t.due_date ASC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,
             page: $page,
             perPage: $perPage,
+            sort: $sort,
+            direction: $direction,
         );
     }
 
     /**
      * @return array{items: list<array<string, mixed>>, total: int}
      */
-    public function overdueTasks(?int $visibleToUserId, ?int $projectId, int $page, int $perPage): array
-    {
+    public function overdueTasks(
+        ?int $visibleToUserId,
+        ?int $projectId,
+        int $page,
+        int $perPage,
+        ?string $sort = null,
+        string $direction = 'asc',
+    ): array {
         return $this->tasksReport(
             statusCondition: "bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < CURDATE()",
-            orderBy: 't.due_date ASC, t.id DESC',
+            defaultOrderBy: 't.due_date ASC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,
             page: $page,
             perPage: $perPage,
+            sort: $sort,
+            direction: $direction,
         );
     }
 
@@ -154,12 +196,26 @@ final class ReportRepository extends AbstractRepository
      */
     private function tasksReport(
         string $statusCondition,
-        string $orderBy,
+        string $defaultOrderBy,
         ?int $visibleToUserId,
         ?int $projectId,
         int $page,
         int $perPage,
+        ?string $sort,
+        string $direction,
     ): array {
+        // No client sort chosen: keep each report's own natural order (most
+        // recently completed first, soonest-due first, ...) exactly as
+        // before this was ever sortable. Chosen: order strictly by that one
+        // column, "t.id DESC" as a stable tie-breaker so equal values don't
+        // visibly reshuffle between pages.
+        $orderBy = $defaultOrderBy;
+
+        if ($sort !== null && isset(self::SORTABLE[$sort])) {
+            $direction = strtolower($direction) === 'desc' ? 'DESC' : 'ASC';
+            $orderBy   = self::SORTABLE[$sort] . " {$direction}, t.id DESC";
+        }
+
         [$visWhere, $bindings] = $this->visibilityClause('p', $visibleToUserId);
 
         $where = "t.deleted_at IS NULL {$visWhere} AND ({$statusCondition})";

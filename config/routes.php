@@ -69,6 +69,9 @@ return static function (App $app): void {
 
             $auth->post('/change-password', [PasswordController::class, 'change'])
                 ->add(AuthMiddleware::class);
+
+            $auth->patch('/timezone', [AuthController::class, 'updateTimezone'])
+                ->add(AuthMiddleware::class);
         });
 
         // ---- User administration -------------------------------------------

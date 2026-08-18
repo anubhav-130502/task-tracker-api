@@ -13,6 +13,8 @@ final class ReportRequestValidator extends AbstractRequestValidator
     {
         return [
             'project_id' => 'nullable|integer|min:1',
+            'sort'       => 'nullable|string|in:key,title,project,status,priority,assignee,due,completed',
+            'direction'  => 'nullable|string|in:asc,desc',
             'page'       => 'nullable|integer|min:1',
             'per_page'   => 'nullable|integer|between:1,100',
         ];

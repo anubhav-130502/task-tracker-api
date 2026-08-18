@@ -160,8 +160,16 @@ final class TaskRepository extends AbstractRepository
         }
 
         if (array_key_exists('assignee_id', $filters) && $filters['assignee_id'] !== null && $filters['assignee_id'] !== '') {
-            $clauses[]              = 't.assignee_id = :assignee_id';
-            $bindings['assignee_id'] = (int) $filters['assignee_id'];
+            // 0 is the "Unassigned" sentinel from the client - assignee_id is
+            // either a real user id or NULL, never literally 0, so it can't
+            // be expressed as a bound equality the way every other id filter
+            // here is.
+            if ((int) $filters['assignee_id'] === 0) {
+                $clauses[] = 't.assignee_id IS NULL';
+            } else {
+                $clauses[]               = 't.assignee_id = :assignee_id';
+                $bindings['assignee_id'] = (int) $filters['assignee_id'];
+            }
         }
 
         if (!empty($filters['type'])) {

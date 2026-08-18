@@ -11,6 +11,7 @@ use App\Services\AuthService;
 use App\Validators\LoginRequestValidator;
 use App\Validators\LogoutRequestValidator;
 use App\Validators\RefreshTokenRequestValidator;
+use App\Validators\UpdateTimezoneRequestValidator;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -26,6 +27,7 @@ final class AuthController extends AbstractController
         private readonly LoginRequestValidator $loginValidator,
         private readonly RefreshTokenRequestValidator $refreshValidator,
         private readonly LogoutRequestValidator $logoutValidator,
+        private readonly UpdateTimezoneRequestValidator $timezoneValidator,
     ) {
     }
 
@@ -104,6 +106,22 @@ final class AuthController extends AbstractController
             ['user' => $this->userPayload(AuthMiddleware::user($request))],
             'Current user retrieved.',
         );
+    }
+
+    /**
+     * PATCH /api/v1/auth/timezone
+     *
+     * Called silently by the frontend right after login with the browser's
+     * detected zone - no user-facing form anywhere triggers this.
+     */
+    public function updateTimezone(Request $request, Response $response): Response
+    {
+        $data = $this->timezoneValidator->validate($this->body($request));
+        $user = AuthMiddleware::user($request);
+
+        $updated = $this->authService->updateTimezone($user, (string) $data['timezone']);
+
+        return $this->ok($response, ['user' => $this->userPayload($updated)], 'Timezone updated.');
     }
 
     /**

@@ -7,10 +7,12 @@ namespace App\Services;
 use App\Exceptions\ForbiddenException;
 use App\Exceptions\TooManyRequestsException;
 use App\Exceptions\UnauthorizedException;
+use App\Exceptions\ValidationException;
 use App\Models\User;
 use App\Repositories\PermissionRepository;
 use App\Repositories\RefreshTokenRepository;
 use App\Repositories\UserRepository;
+use DateTimeZone;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -266,6 +268,36 @@ final class AuthService extends AbstractService
     public function revokeAllSessions(int $userId): int
     {
         return $this->refreshTokens->revokeAllForUser($userId);
+    }
+
+    /**
+     * Silently records the caller's own browser-detected IANA zone (e.g.
+     * "Asia/Kolkata") - the one field of their own account a user may change
+     * with no admin/manage permission at all. Every account otherwise sits
+     * on the "UTC" default forever, since nothing else ever sets this.
+     *
+     * @throws ValidationException If the string isn't a real IANA identifier.
+     */
+    public function updateTimezone(User $actor, string $timezone): User
+    {
+        // ALL_WITH_BC, not the default ALL: plenty of real browsers/OSes still
+        // report legacy backward-compatibility names (Asia/Calcutta rather
+        // than Asia/Kolkata, US/Eastern rather than America/New_York, ...),
+        // and DateTimeZone::ALL alone excludes exactly that "backward" alias
+        // set - rejecting a name every PHP DateTimeZone still accepts and
+        // resolves correctly just because it's not the modern preferred one.
+        if (!in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+            throw new ValidationException(
+                [['field' => 'timezone', 'message' => 'That is not a recognised timezone.']],
+                'The given data was invalid.',
+            );
+        }
+
+        if ($timezone !== $actor->timezone) {
+            $this->users->update($actor->id, ['timezone' => $timezone]);
+        }
+
+        return $this->users->findById($actor->id) ?? $actor;
     }
 
     /**

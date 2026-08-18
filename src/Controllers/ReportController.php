@@ -58,6 +58,8 @@ final class ReportController extends AbstractController
             isset($query['project_id']) ? (int) $query['project_id'] : null,
             $page,
             $perPage,
+            isset($query['sort']) ? (string) $query['sort'] : null,
+            (string) ($query['direction'] ?? 'asc'),
         );
 
         return $this->ok($response, $result, 'Report retrieved.');
