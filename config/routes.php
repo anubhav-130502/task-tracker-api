@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Controllers\AttachmentController;
 use App\Controllers\AuthController;
+use App\Controllers\BoardColumnController;
 use App\Controllers\BoardController;
 use App\Controllers\CommentController;
 use App\Controllers\DashboardController;
@@ -20,6 +21,7 @@ use App\Controllers\RoleController;
 use App\Controllers\SearchController;
 use App\Controllers\SettingsController;
 use App\Controllers\StatusTemplateController;
+use App\Controllers\TaskCollaborationController;
 use App\Controllers\TaskController;
 use App\Controllers\UserController;
 use App\Middleware\AuthMiddleware;
@@ -119,6 +121,8 @@ return static function (App $app): void {
             // paginate across every board. The Kanban board itself uses
             // /boards/{id}/tasks instead (unpaginated, for drag-and-drop).
             $projects->get('/{id:[0-9]+}/tasks', [TaskController::class, 'forProject']);
+            // One change to many of the project's issues - see TaskBulkService.
+            $projects->post('/{id:[0-9]+}/tasks/bulk', [TaskCollaborationController::class, 'bulk']);
 
             // Labels are tags scoped to a project - the picker a task's
             // label_ids come from.
@@ -136,6 +140,13 @@ return static function (App $app): void {
             $boards->delete('/{id:[0-9]+}', [BoardController::class, 'destroy']);
             $boards->patch('/{id:[0-9]+}/set-default', [BoardController::class, 'setDefault']);
 
+            // The board's own columns - see BoardColumnService.
+            $boards->post('/{id:[0-9]+}/statuses', [BoardColumnController::class, 'store']);
+            $boards->put('/{id:[0-9]+}/statuses/order', [BoardColumnController::class, 'reorder']);
+            $boards->map(['PUT', 'PATCH'], '/{id:[0-9]+}/statuses/{statusId:[0-9]+}', [BoardColumnController::class, 'update']);
+            $boards->delete('/{id:[0-9]+}/statuses/{statusId:[0-9]+}', [BoardColumnController::class, 'destroy']);
+            $boards->put('/{id:[0-9]+}/transitions', [BoardColumnController::class, 'transitions']);
+
             $boards->get('/{id:[0-9]+}/members', [BoardController::class, 'members']);
             $boards->post('/{id:[0-9]+}/members', [BoardController::class, 'addMember']);
             $boards->delete('/{id:[0-9]+}/members/{userId:[0-9]+}', [BoardController::class, 'removeMember']);
@@ -152,7 +163,18 @@ return static function (App $app): void {
         // delegating to the task's own project - what each caller may do.
         $group->group('/tasks', function (RouteCollectorProxy $tasks): void {
             $tasks->get('/{id:[0-9]+}', [TaskController::class, 'show']);
-            $tasks->put('/{id:[0-9]+}', [TaskController::class, 'update']);
+            $tasks->get('/key/{key:[A-Za-z][A-Za-z0-9]*-[0-9]+}', [TaskController::class, 'showByKey']);
+
+            // Links to other issues, and watchers.
+            $tasks->get('/{id:[0-9]+}/links', [TaskCollaborationController::class, 'links']);
+            $tasks->post('/{id:[0-9]+}/links', [TaskCollaborationController::class, 'addLink']);
+            $tasks->get('/{id:[0-9]+}/watchers', [TaskCollaborationController::class, 'watchers']);
+            $tasks->post('/{id:[0-9]+}/watch', [TaskCollaborationController::class, 'watch']);
+            $tasks->delete('/{id:[0-9]+}/watch', [TaskCollaborationController::class, 'unwatch']);
+            // PUT and PATCH behave the same: a partial update (fields left out
+            // keep their value). PATCH is the accurate verb; PUT stays for
+            // existing clients.
+            $tasks->map(['PUT', 'PATCH'], '/{id:[0-9]+}', [TaskController::class, 'update']);
             $tasks->patch('/{id:[0-9]+}/move', [TaskController::class, 'move']);
             $tasks->delete('/{id:[0-9]+}', [TaskController::class, 'destroy']);
 
@@ -168,6 +190,8 @@ return static function (App $app): void {
         })->add(AuthMiddleware::class);
 
         // ---- Attachments ------------------------------------------------------
+        $group->delete('/task-links/{id:[0-9]+}', [TaskCollaborationController::class, 'removeLink'])->add(AuthMiddleware::class);
+
         $group->group('/attachments', function (RouteCollectorProxy $attachments): void {
             $attachments->get('/{id:[0-9]+}/download', [AttachmentController::class, 'download']);
             $attachments->delete('/{id:[0-9]+}', [AttachmentController::class, 'destroy']);

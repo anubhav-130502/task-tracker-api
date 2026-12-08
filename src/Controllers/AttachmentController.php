@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Helpers\RequestContext;
 use App\Middleware\AuthMiddleware;
 use App\Services\TaskService;
 use Psr\Http\Message\ResponseInterface as Response;
@@ -49,7 +50,12 @@ final class AttachmentController extends AbstractController
     /** DELETE /api/v1/attachments/{id} */
     public function destroy(Request $request, Response $response, array $args): Response
     {
-        $this->tasks->removeAttachment(AuthMiddleware::user($request), (int) $args['id']);
+        $this->tasks->removeAttachment(
+            AuthMiddleware::user($request),
+            (int) $args['id'],
+            RequestContext::clientIp($request),
+            RequestContext::userAgent($request),
+        );
 
         return $this->ok($response, [], 'Attachment deleted.');
     }

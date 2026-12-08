@@ -17,7 +17,7 @@ final class UserRepository extends AbstractRepository
 {
     private const SELECT = '
         SELECT u.id, u.uuid, u.role_id, u.first_name, u.last_name, u.email,
-               u.email_verified_at, u.password_hash, u.avatar_path, u.job_title,
+               u.email_verified_at, u.password_hash, u.token_version, u.avatar_path, u.job_title,
                u.timezone, u.status, u.last_login_at, u.created_at, u.updated_at, u.deleted_at,
                r.name AS role_name, r.slug AS role_slug, r.level AS role_level, r.description AS role_description
         FROM users u
@@ -277,5 +277,11 @@ final class UserRepository extends AbstractRepository
              INNER JOIN roles r ON r.id = u.role_id
              WHERE r.slug = 'admin' AND u.status = 'active' AND u.deleted_at IS NULL",
         );
+    }
+
+    /** The user's current token_version (see migration 027); 0 if the user is gone. */
+    public function tokenVersion(int $id): int
+    {
+        return (int) $this->fetchColumn('SELECT token_version FROM users WHERE id = :id', ['id' => $id]);
     }
 }

@@ -130,8 +130,8 @@ abstract class DatabaseTestCase extends TestCase
         foreach (
             [
                 'refresh_tokens', 'password_resets', 'notifications', 'activity_logs', 'mail_queue', 'rate_limits',
-                'attachments', 'comments', 'task_labels', 'tasks', 'labels',
-                'board_members', 'board_statuses', 'boards', 'project_members', 'projects', 'users',
+                'attachments', 'comments', 'task_labels', 'task_links', 'task_watchers', 'tasks', 'labels',
+                'board_members', 'board_status_transitions', 'board_statuses', 'boards', 'project_members', 'projects', 'users',
             ] as $table
         ) {
             $pdo->exec('DELETE FROM ' . $table);

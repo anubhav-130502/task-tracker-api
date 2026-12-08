@@ -250,6 +250,10 @@ final class AuthService extends AbstractService
             'uuid'  => $user->uuid,
             'email' => $user->email,
             'role'  => $user->role?->slug,
+            // Read fresh, not from $user: changePassword() ends every session
+            // (bumping the version) and then issues this pair with the User it
+            // loaded BEFORE that - its version would already be out of date.
+            'ver'   => $this->users->tokenVersion($user->id),
         ]);
 
         $refreshToken = $this->tokens->issueRefreshToken(['sub' => $user->id]);

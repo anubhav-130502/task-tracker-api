@@ -63,6 +63,13 @@ final class AuthMiddleware implements MiddlewareInterface
             throw new ForbiddenException('This account is not active.');
         }
 
+        // Every session of this user was ended after the token was issued
+        // (password change, sign-out everywhere, ...). Checked after the status
+        // checks so a suspended user still gets the specific "suspended" answer.
+        if ((int) ($payload['ver'] ?? 0) < $user->tokenVersion) {
+            throw new UnauthorizedException('This session has ended. Please sign in again.');
+        }
+
         $request = $request
             ->withAttribute(self::ATTR_TOKEN, $payload)
             ->withAttribute(self::ATTR_USER, $user)

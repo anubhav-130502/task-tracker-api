@@ -143,22 +143,15 @@ final class Database
                 $this->config['database'],
                 $this->config['charset'],
             ),
-            'pgsql' => sprintf(
-                'pgsql:host=%s;port=%d;dbname=%s',
-                $this->config['host'],
-                (int) $this->config['port'],
-                $this->config['database'],
-            ),
-            'sqlite' => 'sqlite:' . $this->sqlitePath(),
-            default  => throw new RuntimeException(sprintf('Unsupported database driver [%s].', $driver)),
+            // pgsql/sqlite used to be accepted here, but the schema and the
+            // queries are MySQL-only (FULLTEXT, ON DUPLICATE KEY, INET6_ATON,
+            // CONVERT_TZ): better to refuse at connect time than fail later
+            // on some query.
+            default  => throw new RuntimeException(sprintf(
+                'Unsupported database driver [%s]: only mysql (MySQL 8+ / MariaDB 10.4+) is supported.',
+                $driver,
+            )),
         };
-    }
-
-    private function sqlitePath(): string
-    {
-        $path = (string) ($this->config['sqlite_path'] ?? 'database/database.sqlite');
-
-        return $path === ':memory:' ? $path : base_path($path);
     }
 
     /**

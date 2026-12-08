@@ -22,12 +22,12 @@ final class TaskRepository extends AbstractRepository
         SELECT t.id, t.uuid, t.project_id, t.board_id, t.board_status_id, t.priority_id,
                t.parent_task_id, t.reporter_id, t.assignee_id, t.task_number, t.title,
                t.description, t.type, t.position, t.estimate_minutes, t.spent_minutes,
-               t.due_date, t.completed_at, t.created_at, t.updated_at,
+               t.due_date, t.completed_at, t.resolution, t.created_at, t.updated_at,
                p.code AS project_code,
                pr.name AS priority_name, pr.slug AS priority_slug, pr.color AS priority_color,
                pr.level AS priority_level, pr.icon AS priority_icon,
                bs.name AS status_name, bs.slug AS status_slug, bs.color AS status_color,
-               bs.category AS status_category,
+               bs.category AS status_category, bs.is_final AS status_is_final,
                ru.uuid AS reporter_uuid, ru.first_name AS reporter_first_name,
                ru.last_name AS reporter_last_name, ru.email AS reporter_email,
                au.uuid AS assignee_uuid, au.first_name AS assignee_first_name,
@@ -70,6 +70,17 @@ final class TaskRepository extends AbstractRepository
     public function findById(int $id): ?Task
     {
         $row = $this->fetchOne(self::SELECT . ' WHERE t.id = :id AND t.deleted_at IS NULL LIMIT 1', ['id' => $id]);
+
+        return $row === null ? null : Task::fromArray($row);
+    }
+
+    /** A task by its key's parts: project code ("TT") and number (12). */
+    public function findByKey(string $projectCode, int $taskNumber): ?Task
+    {
+        $row = $this->fetchOne(
+            self::SELECT . ' WHERE p.code = :code AND t.task_number = :number AND t.deleted_at IS NULL AND p.deleted_at IS NULL LIMIT 1',
+            ['code' => $projectCode, 'number' => $taskNumber],
+        );
 
         return $row === null ? null : Task::fromArray($row);
     }
@@ -150,10 +161,20 @@ final class TaskRepository extends AbstractRepository
         $search = trim((string) ($filters['search'] ?? ''));
 
         if ($search !== '') {
-            // One placeholder: native prepares reject a repeated named
-            // parameter (see ProjectRepository::buildFilters).
-            $clauses[]          = "CONCAT_WS(' ', t.title, COALESCE(t.description, ''), CONCAT(p.code, '-', t.task_number)) LIKE :search";
-            $bindings['search'] = '%' . addcslashes($search, '%_\\') . '%';
+            // Same matching as Global Search: the FULLTEXT index for indexed
+            // words, LIKE for short words/stopwords - instead of a LIKE
+            // '%...%' over title + description for every task in the project.
+            // A task key ("TT-12") still matches directly.
+            $text = FullTextSearch::condition(
+                $search,
+                't.title, t.description',
+                "CONCAT_WS(' ', t.title, COALESCE(t.description, ''))",
+                'list',
+            );
+
+            $keyMatch  = "CONCAT(p.code, '-', t.task_number) LIKE :search_key";
+            $clauses[] = $text['sql'] === null ? $keyMatch : "({$text['sql']} OR {$keyMatch})";
+            $bindings  = $bindings + $text['bindings'] + ['search_key' => '%' . addcslashes($search, '%_\\') . '%'];
         }
 
         if (!empty($filters['board_id'])) {
@@ -251,9 +272,12 @@ final class TaskRepository extends AbstractRepository
         );
     }
 
-    public function softDelete(int $id): void
+    public function softDelete(int $id, ?string $deletedAt = null): void
     {
-        $this->execute('UPDATE tasks SET deleted_at = NOW() WHERE id = :id AND deleted_at IS NULL', ['id' => $id]);
+        $this->execute(
+            'UPDATE tasks SET deleted_at = COALESCE(:at, NOW()) WHERE id = :id AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'id' => $id],
+        );
     }
 
     /**
@@ -368,6 +392,106 @@ final class TaskRepository extends AbstractRepository
         $this->execute(
             'UPDATE tasks SET completed_at = ' . ($completed ? 'NOW()' : 'NULL') . ' WHERE id = :id',
             ['id' => $id],
+        );
+    }
+
+    /** Every live card in a column, including completed ones the board hides. */
+    public function countInStatus(int $boardStatusId): int
+    {
+        return (int) $this->fetchColumn(
+            'SELECT COUNT(*) FROM tasks WHERE board_status_id = :status AND deleted_at IS NULL',
+            ['status' => $boardStatusId],
+        );
+    }
+
+    /**
+     * Bring completed_at in line with a column's "final" flag for every card
+     * in it: stamped (if not yet) in a final column, cleared otherwise - for
+     * when a column's flag changes, or cards are moved in bulk.
+     */
+    public function syncCompletionForStatus(int $boardStatusId, bool $final): int
+    {
+        // In a final column a card is closed: completed_at and a resolution
+        // ('done' unless it already had one). Anywhere else it is open.
+        return $this->execute(
+            $final
+                ? "UPDATE tasks SET completed_at = COALESCE(completed_at, NOW()), resolution = COALESCE(resolution, 'done')
+                   WHERE board_status_id = :status AND deleted_at IS NULL AND (completed_at IS NULL OR resolution IS NULL)"
+                : 'UPDATE tasks SET completed_at = NULL, resolution = NULL
+                   WHERE board_status_id = :status AND deleted_at IS NULL AND (completed_at IS NOT NULL OR resolution IS NOT NULL)',
+            ['status' => $boardStatusId],
+        );
+    }
+
+    // ------------------------------------------------------------- subtasks
+
+    /**
+     * @return list<Task>
+     */
+    public function subtasksOf(int $parentId): array
+    {
+        $rows = $this->fetchAll(
+            self::SELECT . ' WHERE t.parent_task_id = :parent AND t.deleted_at IS NULL ORDER BY t.task_number ASC',
+            ['parent' => $parentId],
+        );
+
+        return array_map(static fn (array $row): Task => Task::fromArray($row), $rows);
+    }
+
+    public function hasSubtasks(int $parentId): bool
+    {
+        return $this->fetchOne(
+            'SELECT 1 FROM tasks WHERE parent_task_id = :parent AND deleted_at IS NULL LIMIT 1',
+            ['parent' => $parentId],
+        ) !== null;
+    }
+
+    /**
+     * Subtask progress for a set of cards: [parent id => [total, done]],
+     * only for cards that have subtasks.
+     *
+     * @param list<int> $parentIds
+     *
+     * @return array<int, array{total: int, done: int}>
+     */
+    public function subtaskCounts(array $parentIds): array
+    {
+        if ($parentIds === []) {
+            return [];
+        }
+
+        $placeholders = [];
+        $bindings     = [];
+
+        foreach (array_values($parentIds) as $i => $id) {
+            $placeholders[]     = ':p' . $i;
+            $bindings['p' . $i] = $id;
+        }
+
+        $rows = $this->fetchAll(
+            'SELECT t.parent_task_id AS parent, COUNT(*) AS total, SUM(bs.is_final = 1) AS done
+             FROM tasks t
+             INNER JOIN board_statuses bs ON bs.id = t.board_status_id
+             WHERE t.deleted_at IS NULL AND t.parent_task_id IN (' . implode(', ', $placeholders) . ')
+             GROUP BY t.parent_task_id',
+            $bindings,
+        );
+
+        $counts = [];
+
+        foreach ($rows as $row) {
+            $counts[(int) $row['parent']] = ['total' => (int) $row['total'], 'done' => (int) $row['done']];
+        }
+
+        return $counts;
+    }
+
+    /** Soft-delete a card's live subtasks, with the given time (see softDeleteForBoard). */
+    public function softDeleteSubtasks(int $parentId, string $deletedAt): int
+    {
+        return $this->execute(
+            'UPDATE tasks SET deleted_at = :at WHERE parent_task_id = :parent AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'parent' => $parentId],
         );
     }
 

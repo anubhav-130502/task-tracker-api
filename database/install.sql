@@ -4,8 +4,8 @@
 --  GENERATED FILE - do not edit by hand.
 --  Rebuild with: php bin/build-install-sql.php
 --
---  Generated: 2026-12-08 07:36:16 UTC
---  Contents:  23 tables, reference data, demo workspace
+--  Generated: 2026-12-08 11:20:19 UTC
+--  Contents:  26 tables, reference data, demo workspace
 --
 --  Import via phpMyAdmin: Import tab -> choose this file -> Go
 --  Import via CLI:        mysql -u root -p < database/install.sql
@@ -652,6 +652,90 @@ CREATE TABLE mail_queue (
   COLLATE = utf8mb4_unicode_ci
   ROW_FORMAT = DYNAMIC;
 
+-- 027_add_token_version_to_users.sql
+ALTER TABLE users
+    ADD COLUMN token_version INT UNSIGNED NOT NULL DEFAULT 0
+        COMMENT 'Bumped to invalidate every access token issued before; see AuthMiddleware'
+        AFTER password_hash;
+
+-- 028_add_resolution_to_tasks.sql
+ALTER TABLE tasks
+    ADD COLUMN resolution ENUM('done', 'wont_do', 'duplicate', 'cannot_reproduce') NULL DEFAULT NULL
+        COMMENT 'How the card was closed; NULL while it is open'
+        AFTER completed_at,
+    ADD KEY idx_tasks_resolution (resolution);
+UPDATE tasks t
+INNER JOIN board_statuses bs ON bs.id = t.board_status_id
+SET t.resolution = 'done',
+    t.completed_at = COALESCE(t.completed_at, t.updated_at)
+WHERE bs.is_final = 1;
+
+-- 029_add_required_fields_to_board_statuses.sql
+ALTER TABLE board_statuses
+    ADD COLUMN required_fields SET('assignee', 'resolution', 'spent_time') NOT NULL DEFAULT ''
+        COMMENT 'Fields a card needs to enter this column'
+        AFTER wip_limit;
+
+-- 030_create_board_status_transitions_table.sql
+CREATE TABLE board_status_transitions (
+    id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    board_id       BIGINT UNSIGNED NOT NULL,
+    from_status_id BIGINT UNSIGNED NOT NULL,
+    to_status_id   BIGINT UNSIGNED NOT NULL,
+    created_at     TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_board_status_transitions (from_status_id, to_status_id),
+    KEY idx_board_status_transitions_board (board_id),
+    KEY idx_board_status_transitions_to (to_status_id),
+    CONSTRAINT fk_board_status_transitions_board FOREIGN KEY (board_id) REFERENCES boards (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_board_status_transitions_from FOREIGN KEY (from_status_id) REFERENCES board_statuses (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_board_status_transitions_to FOREIGN KEY (to_status_id) REFERENCES board_statuses (id)
+        ON UPDATE CASCADE ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
+-- 031_create_task_links_table.sql
+CREATE TABLE task_links (
+    id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    source_task_id BIGINT UNSIGNED NOT NULL,
+    target_task_id BIGINT UNSIGNED NOT NULL,
+    type           ENUM('blocks', 'relates', 'duplicates') NOT NULL,
+    created_by     BIGINT UNSIGNED     NULL DEFAULT NULL,
+    created_at     TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_task_links (source_task_id, target_task_id, type),
+    KEY idx_task_links_target (target_task_id),
+    CONSTRAINT fk_task_links_source FOREIGN KEY (source_task_id) REFERENCES tasks (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_task_links_target FOREIGN KEY (target_task_id) REFERENCES tasks (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_task_links_creator FOREIGN KEY (created_by) REFERENCES users (id)
+        ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
+-- 032_create_task_watchers_table.sql
+CREATE TABLE task_watchers (
+    task_id    BIGINT UNSIGNED NOT NULL,
+    user_id    BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (task_id, user_id),
+    KEY idx_task_watchers_user (user_id),
+    CONSTRAINT fk_task_watchers_task FOREIGN KEY (task_id) REFERENCES tasks (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_task_watchers_user FOREIGN KEY (user_id) REFERENCES users (id)
+        ON UPDATE CASCADE ON DELETE CASCADE
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
 -- -------------------------------------------------------------------------
 --  REFERENCE DATA (roles, priorities, default board statuses)
 -- -------------------------------------------------------------------------
@@ -784,27 +868,27 @@ SET @prio_high    = (SELECT id FROM priorities WHERE slug = 'high');
 SET @prio_highest = (SELECT id FROM priorities WHERE slug = 'highest');
 SET @prio_low     = (SELECT id FROM priorities WHERE slug = 'low');
 INSERT INTO tasks (uuid, project_id, board_id, board_status_id, priority_id, reporter_id, assignee_id,
-                   task_number, title, description, type, position, estimate_minutes, spent_minutes, due_date, completed_at)
+                   task_number, title, description, type, position, estimate_minutes, spent_minutes, due_date, completed_at, resolution)
 VALUES
     (UUID(), @project_id, @board_id, @st_done,     @prio_high,    @manager_id, @employee_id, 1,
      'Set up the Slim 4 API foundation',
      'Bootstrap the backend: DI container, middleware pipeline, error handling and the JSON envelope.',
-     'task', 1, 480, 450, DATE_SUB(CURRENT_DATE, INTERVAL 2 DAY), NOW()),
+     'task', 1, 480, 450, DATE_SUB(CURRENT_DATE, INTERVAL 2 DAY), NOW(), 'done'),
 
     (UUID(), @project_id, @board_id, @st_progress, @prio_highest, @manager_id, @employee_id, 2,
      'Design and migrate the database schema',
      'Normalised MySQL schema with foreign keys, indexes, cascades and soft deletes.',
-     'task', 1, 600, 240, DATE_ADD(CURRENT_DATE, INTERVAL 3 DAY), NULL),
+     'task', 1, 600, 240, DATE_ADD(CURRENT_DATE, INTERVAL 3 DAY), NULL, NULL),
 
     (UUID(), @project_id, @board_id, @st_todo,     @prio_high,    @manager_id, NULL, 3,
      'Implement JWT authentication endpoints',
      'Register, login, refresh with rotation, logout and the authenticated profile endpoint.',
-     'story', 1, 720, 0, DATE_ADD(CURRENT_DATE, INTERVAL 10 DAY), NULL),
+     'story', 1, 720, 0, DATE_ADD(CURRENT_DATE, INTERVAL 10 DAY), NULL, NULL),
 
     (UUID(), @project_id, @board_id, @st_backlog,  @prio_low,     @employee_id, NULL, 4,
      'Write API reference documentation',
      'Document every endpoint, the response envelope and the error codes.',
-     'task', 1, 240, 0, NULL, NULL)
+     'task', 1, 240, 0, NULL, NULL, NULL)
 ON DUPLICATE KEY UPDATE
     title           = VALUES(title),
     description     = VALUES(description),
@@ -934,7 +1018,13 @@ INSERT INTO migrations (migration, batch) VALUES
     ('023_create_role_permissions_table.sql', 1),
     ('024_backfill_board_members_from_project_members.sql', 1),
     ('025_soft_delete_orphaned_board_tasks.sql', 1),
-    ('026_create_mail_queue_table.sql', 1)
+    ('026_create_mail_queue_table.sql', 1),
+    ('027_add_token_version_to_users.sql', 1),
+    ('028_add_resolution_to_tasks.sql', 1),
+    ('029_add_required_fields_to_board_statuses.sql', 1),
+    ('030_create_board_status_transitions_table.sql', 1),
+    ('031_create_task_links_table.sql', 1),
+    ('032_create_task_watchers_table.sql', 1)
 ON DUPLICATE KEY UPDATE batch = VALUES(batch);
 
 SET FOREIGN_KEY_CHECKS = 1;

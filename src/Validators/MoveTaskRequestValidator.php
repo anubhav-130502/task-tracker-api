@@ -18,6 +18,11 @@ final class MoveTaskRequestValidator extends AbstractRequestValidator
         return [
             'board_status_id' => 'required|integer',
             'position'        => 'required|integer|min:0',
+            // What the destination column may require (board_statuses.required_fields),
+            // supplied in the same request when the card doesn't have it yet.
+            'resolution'      => 'nullable|string|in:done,wont_do,duplicate,cannot_reproduce',
+            'assignee_id'     => 'nullable|integer',
+            'spent_minutes'   => 'nullable|integer|min:0|max:10000000',
         ];
     }
 
@@ -26,6 +31,7 @@ final class MoveTaskRequestValidator extends AbstractRequestValidator
         return [
             'board_status_id.required' => 'A destination column is required.',
             'position.required'       => 'A destination position is required.',
+            'resolution.in'           => 'Choose one of: done, wont_do, duplicate, cannot_reproduce.',
         ];
     }
 }

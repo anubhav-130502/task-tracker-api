@@ -25,6 +25,8 @@ final class CreateTaskRequestValidator extends AbstractRequestValidator
             'assignee_id'      => 'nullable|integer',
             'due_date'         => 'nullable|date',
             'estimate_minutes' => 'nullable|integer|min:0',
+            'spent_minutes'    => 'nullable|integer|min:0|max:10000000',
+            'parent_task_id'   => 'nullable|integer',
             'label_ids'        => 'nullable|array|max:100',
         ];
     }

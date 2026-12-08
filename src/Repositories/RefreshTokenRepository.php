@@ -70,6 +70,14 @@ final class RefreshTokenRepository extends AbstractRepository
      */
     public function revokeAllForUser(int $userId): int
     {
+        // Ending every session must end the ACCESS tokens too, not leave them
+        // valid until they expire: bumping the version makes AuthMiddleware
+        // reject every access token issued before now (see migration 027).
+        $this->execute(
+            'UPDATE users SET token_version = token_version + 1 WHERE id = :id',
+            ['id' => $userId],
+        );
+
         return $this->execute(
             'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = :id AND revoked_at IS NULL',
             ['id' => $userId],

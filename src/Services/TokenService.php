@@ -70,6 +70,12 @@ final class TokenService
             throw new UnauthorizedException('The access token issuer is not recognised.');
         }
 
+        // Issued for a different API that happens to share the secret - e.g.
+        // a staging token replayed against production.
+        if (!in_array($this->config['audience'], (array) ($payload['aud'] ?? []), true)) {
+            throw new UnauthorizedException('The access token audience is not recognised.');
+        }
+
         if (($payload['type'] ?? null) !== $expectedType) {
             throw new UnauthorizedException(sprintf('Expected a %s token.', $expectedType));
         }

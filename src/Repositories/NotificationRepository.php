@@ -20,10 +20,13 @@ final class NotificationRepository extends AbstractRepository
         SELECT n.id, n.uuid, n.user_id, n.actor_id, n.project_id, n.task_id, n.type,
                n.title, n.body, n.data, n.read_at, n.created_at,
                u.uuid AS actor_uuid, u.first_name AS actor_first_name, u.last_name AS actor_last_name,
-               t.board_id AS task_board_id
+               t.board_id AS task_board_id,
+               (t.deleted_at IS NOT NULL OR b.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL) AS target_deleted
         FROM notifications n
         LEFT JOIN users u ON u.id = n.actor_id
         LEFT JOIN tasks t ON t.id = n.task_id
+        LEFT JOIN boards b ON b.id = t.board_id
+        LEFT JOIN projects p ON p.id = n.project_id
     ';
 
     /**

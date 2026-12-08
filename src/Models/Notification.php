@@ -28,6 +28,8 @@ final class Notification extends AbstractModel
         public readonly ?string $readAt,
         public readonly ?string $createdAt,
         public readonly ?array $actor,
+        /** The task, its board or its project has since been deleted - nothing to open. */
+        public readonly bool $targetDeleted = false,
     ) {
     }
 
@@ -64,6 +66,7 @@ final class Notification extends AbstractModel
             readAt:     $attributes['read_at'] ?? null,
             createdAt:  $attributes['created_at'] ?? null,
             actor:      $actor,
+            targetDeleted: (bool) ($attributes['target_deleted'] ?? false),
         );
     }
 
@@ -78,7 +81,8 @@ final class Notification extends AbstractModel
             'actor'      => $this->actor,
             'project_id' => $this->projectId,
             'task_id'    => $this->taskId,
-            'board_id'   => $this->boardId,
+            'board_id'   => $this->targetDeleted ? null : $this->boardId,
+            'target_deleted' => $this->targetDeleted,
             'type'       => $this->type,
             'title'      => $this->title,
             'body'       => $this->body,

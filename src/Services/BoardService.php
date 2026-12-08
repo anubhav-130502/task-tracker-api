@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Repositories\BoardMemberRepository;
 use App\Repositories\BoardRepository;
 use App\Repositories\BoardStatusRepository;
+use App\Repositories\BoardStatusTransitionRepository;
 use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
 use App\Repositories\TaskRepository;
@@ -36,6 +37,7 @@ final class BoardService extends AbstractService
         private readonly BoardPolicy $policy,
         private readonly LoggerInterface $logger,
         private readonly TaskRepository $tasks,
+        private readonly BoardStatusTransitionRepository $transitions,
     ) {
     }
 
@@ -72,6 +74,8 @@ final class BoardService extends AbstractService
                 $this->boardMembers->forBoard($boardId),
             ),
             'statuses' => $this->boardStatuses->forBoard($boardId),
+            // The workflow: restricted columns and where their cards may go.
+            'transitions' => $this->transitions->forBoard($boardId),
         ];
     }
 

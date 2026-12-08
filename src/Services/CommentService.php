@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Exceptions\NotFoundException;
+use App\Helpers\MentionText;
 use App\Exceptions\ValidationException;
 use App\Models\Comment;
 use App\Models\Project;
@@ -16,6 +17,7 @@ use App\Repositories\NotificationRepository;
 use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
 use App\Repositories\TaskRepository;
+use App\Repositories\TaskWatcherRepository;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -29,8 +31,12 @@ use Psr\Log\LoggerInterface;
  */
 final class CommentService extends AbstractService
 {
-    /** Matches the mention syntax the Angular editor inserts: @[Full Name]. */
-    private const MENTION_PATTERN = '/@\[([^\]]{1,100})\]/u';
+    /**
+     * Matches the mention syntax the Angular editor inserts: @[Full Name|42],
+     * 42 being the user's id. Older comments have plain @[Full Name], which
+     * still resolves by name.
+     */
+    private const MENTION_PATTERN = MentionText::PATTERN;
 
     // A comment mentioning every member of a large project would otherwise
     // turn into that many synchronous notification writes + mail sends on
@@ -47,6 +53,7 @@ final class CommentService extends AbstractService
         private readonly MailService $mail,
         private readonly CommentPolicy $policy,
         private readonly LoggerInterface $logger,
+        private readonly TaskWatcherRepository $watchers,
     ) {
     }
 
@@ -122,6 +129,9 @@ final class CommentService extends AbstractService
 
         $mentionedIds = $this->notifyMentions($actor, $task, $project, $id, $body);
         $this->notifyCommentAdded($actor, $task, $body, $mentionedIds);
+
+        // Taking part in the conversation means wanting to hear how it goes.
+        $this->watchers->watch($task->id, $actor->id);
 
         $this->logger->info('Comment created', ['actor_id' => $actor->id, 'task_id' => $task->id, 'comment_id' => $id]);
 
@@ -313,8 +323,9 @@ final class CommentService extends AbstractService
     }
 
     /**
-     * Parses @[Full Name] mentions out of a comment body, resolves each
-     * against the project's membership, writes a notification row and sends
+     * Parses @[Full Name|id] mentions (and legacy @[Full Name]) out of a
+     * comment body, resolves each against the project's membership - by id,
+     * or by name for legacy ones - writes a notification row and sends
      * the "mentioned" email for every match - unmatched text (typos, a name
      * from another project) is left as literal text, not an error, since a
      * mention is a courtesy, not a validated reference.
@@ -331,20 +342,30 @@ final class CommentService extends AbstractService
         }
 
         $members = $this->projectMembers->forProject($project->id);
+        $byId    = [];
         $byName  = [];
 
         foreach ($members as $member) {
-            $byName[mb_strtolower(trim($member->user['full_name']))] = $member->user;
+            $byId[(int) $member->user['id']] = $member->user;
+
+            // Two members with the same name make a name-only mention
+            // ambiguous: rather than guess (and notify the wrong person),
+            // such a name resolves to nobody.
+            $key          = mb_strtolower(trim($member->user['full_name']));
+            $byName[$key] = array_key_exists($key, $byName) ? null : $member->user;
         }
 
         $notified = [];
 
-        foreach ($matches[1] as $name) {
+        foreach ($matches[1] as $i => $name) {
             if (count($notified) >= self::MAX_MENTIONS_PER_COMMENT) {
                 break;
             }
 
-            $person = $byName[mb_strtolower(trim($name))] ?? null;
+            $id     = $matches[2][$i] ?? '';
+            $person = $id !== ''
+                ? ($byId[(int) $id] ?? null)
+                : ($byName[mb_strtolower(trim($name))] ?? null);
             $userId = $person['id'] ?? null;
 
             // No self-notification, and never twice for the same comment.
@@ -361,7 +382,7 @@ final class CommentService extends AbstractService
                 $task->id,
                 'comment.mention',
                 sprintf('%s mentioned you on %s', $this->displayName($actor), $task->taskKey),
-                mb_strlen($body) > 200 ? mb_substr($body, 0, 197) . '...' : $body,
+                self::excerpt($body),
                 ['comment_id' => $commentId, 'task_key' => $task->taskKey],
             );
 
@@ -386,7 +407,7 @@ final class CommentService extends AbstractService
 
         $recipients = [];
 
-        foreach ([$task->reporter, $task->assignee] as $person) {
+        foreach ([$task->reporter, $task->assignee, ...$this->watchers->recipientsFor($task->id)] as $person) {
             if ($person === null || isset($exclude[$person['id']])) {
                 continue;
             }
@@ -394,7 +415,7 @@ final class CommentService extends AbstractService
             $recipients[$person['id']] = $person;
         }
 
-        $excerpt = mb_strlen($body) > 200 ? mb_substr($body, 0, 197) . '...' : $body;
+        $excerpt = self::excerpt($body);
 
         foreach ($recipients as $recipient) {
             $this->notifications->create(
@@ -408,5 +429,13 @@ final class CommentService extends AbstractService
             );
             $this->mail->sendCommentAdded($recipient, $task, $actor, $body);
         }
+    }
+
+    /** Notification text: mentions as "@Name", not their markup; at most 200 characters. */
+    private static function excerpt(string $body): string
+    {
+        $text = MentionText::readable($body);
+
+        return mb_strlen($text) > 200 ? mb_substr($text, 0, 197) . '...' : $text;
     }
 }

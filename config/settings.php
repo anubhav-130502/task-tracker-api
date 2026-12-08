@@ -44,7 +44,6 @@ return [
         'password'    => (string) env('DB_PASSWORD', ''),
         'charset'     => (string) env('DB_CHARSET', 'utf8mb4'),
         'collation'   => (string) env('DB_COLLATION', 'utf8mb4_unicode_ci'),
-        'sqlite_path' => (string) env('DB_SQLITE_PATH', 'database/database.sqlite'),
     ],
 
     'jwt' => [
@@ -55,6 +54,19 @@ return [
         'access_ttl'  => Env::int('JWT_ACCESS_TTL', 3600),
         'refresh_ttl' => Env::int('JWT_REFRESH_TTL', 1209600),
         'leeway'      => Env::int('JWT_LEEWAY', 10),
+
+        // The browser app's refresh token travels in this httpOnly cookie
+        // (see App\Helpers\RefreshTokenCookie). Path defaults to the auth
+        // endpoints' own path; Secure defaults to on whenever APP_URL is https.
+        'refresh_cookie' => [
+            'name'     => (string) env('REFRESH_COOKIE_NAME', 'tt_refresh'),
+            'path'     => (string) env('REFRESH_COOKIE_PATH', ''),
+            'domain'   => (string) env('REFRESH_COOKIE_DOMAIN', ''),
+            'samesite' => (string) env('REFRESH_COOKIE_SAMESITE', 'Strict'),
+            'secure'   => in_array(strtolower((string) env('REFRESH_COOKIE_SECURE', '')), ['', 'auto'], true)
+                ? null
+                : Env::bool('REFRESH_COOKIE_SECURE', true),
+        ],
     ],
 
     'security' => [
@@ -104,7 +116,9 @@ return [
         // - without exposing it, the browser's fetch/XHR API cannot read it
         // cross-origin even though the header is present on the response.
         'exposed_headers'   => Env::list('CORS_EXPOSED_HEADERS', ['Content-Disposition']),
-        'allow_credentials' => Env::bool('CORS_ALLOW_CREDENTIALS', false),
+        // Must be true for the browser app: its auth calls carry the refresh
+        // token cookie (see App\Helpers\RefreshTokenCookie).
+        'allow_credentials' => Env::bool('CORS_ALLOW_CREDENTIALS', true),
         'max_age'           => Env::int('CORS_MAX_AGE', 86400),
     ],
 

@@ -17,13 +17,18 @@ final class UpdateTaskRequestValidator extends AbstractRequestValidator
     protected function rules(): array
     {
         return [
-            'title'            => 'required|string|min:2|max:255',
+            // Partial update: every field is optional, and a field left out
+            // of the request keeps its current value (see TaskService::update).
+            'title'            => 'string|min:2|max:255',
             'description'      => 'nullable|string|max:20000',
             'type'             => 'nullable|string|in:task,bug,story,epic',
             'priority_id'      => 'nullable|integer',
             'assignee_id'      => 'nullable|integer',
             'due_date'         => 'nullable|date',
             'estimate_minutes' => 'nullable|integer|min:0',
+            'spent_minutes'    => 'nullable|integer|min:0|max:10000000',
+            'parent_task_id'   => 'nullable|integer',
+            'resolution'       => 'nullable|string|in:done,wont_do,duplicate,cannot_reproduce',
             'label_ids'        => 'nullable|array|max:100',
         ];
     }

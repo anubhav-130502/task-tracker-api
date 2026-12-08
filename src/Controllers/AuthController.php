@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Exceptions\UnauthorizedException;
+use App\Helpers\RefreshTokenCookie;
 use App\Helpers\RequestContext;
 use App\Middleware\AuthMiddleware;
 use App\Models\User;
@@ -28,6 +30,7 @@ final class AuthController extends AbstractController
         private readonly RefreshTokenRequestValidator $refreshValidator,
         private readonly LogoutRequestValidator $logoutValidator,
         private readonly UpdateTimezoneRequestValidator $timezoneValidator,
+        private readonly RefreshTokenCookie $cookie,
     ) {
     }
 
@@ -47,9 +50,11 @@ final class AuthController extends AbstractController
             ip:        RequestContext::clientIp($request),
         );
 
+        // The browser app (cookie mode) gets its refresh token as an httpOnly
+        // cookie instead of in the body - see RefreshTokenCookie.
         return $this->ok(
-            $response,
-            $result['tokens'] + ['user' => $this->userPayload($result['user'])],
+            $this->cookie->deliver($request, $response, $result['tokens']),
+            $this->cookie->bodyTokens($request, $result['tokens']) + ['user' => $this->userPayload($result['user'])],
             'Signed in successfully.',
         );
     }
@@ -62,17 +67,27 @@ final class AuthController extends AbstractController
      */
     public function refresh(Request $request, Response $response): Response
     {
-        $data = $this->refreshValidator->validate($this->body($request));
+        $body = $this->body($request);
+
+        // A refresh token in the body (API clients) wins; otherwise the
+        // browser app's cookie. Neither: the usual 422 for a body client, a
+        // plain "session over" for the app, whose cookie is gone or expired.
+        if (!isset($body['refresh_token']) && $this->cookie->isCookieMode($request)) {
+            $refreshToken = $this->cookie->read($request)
+                ?? throw new UnauthorizedException('Your session has expired. Please sign in again.');
+        } else {
+            $refreshToken = (string) $this->refreshValidator->validate($body)['refresh_token'];
+        }
 
         $result = $this->authService->refresh(
-            refreshToken: (string) $data['refresh_token'],
+            refreshToken: $refreshToken,
             userAgent:    RequestContext::userAgent($request),
             ip:           RequestContext::clientIp($request),
         );
 
         return $this->ok(
-            $response,
-            $result['tokens'] + ['user' => $this->userPayload($result['user'])],
+            $this->cookie->deliver($request, $response, $result['tokens']),
+            $this->cookie->bodyTokens($request, $result['tokens']) + ['user' => $this->userPayload($result['user'])],
             'Session refreshed.',
         );
     }
@@ -84,10 +99,20 @@ final class AuthController extends AbstractController
      */
     public function logout(Request $request, Response $response): Response
     {
-        $data = $this->logoutValidator->validate($this->body($request));
+        $body = $this->body($request);
+        $data = $this->logoutValidator->validate($body);
         $user = AuthMiddleware::user($request);
 
-        $ended = $this->authService->logout($user, $data['refresh_token'] ?? null);
+        if (!array_key_exists('refresh_token', $body) && $this->cookie->isCookieMode($request)) {
+            // The browser app signs out THIS session - the one in its cookie.
+            // No cookie (already expired) means nothing to end; it must not
+            // fall through to "no token = sign out of every device".
+            $cookieToken = $this->cookie->read($request);
+            $ended       = $cookieToken === null ? 0 : $this->authService->logout($user, $cookieToken);
+            $response    = $this->cookie->clear($request, $response);
+        } else {
+            $ended = $this->authService->logout($user, $data['refresh_token'] ?? null);
+        }
 
         return $this->ok(
             $response,

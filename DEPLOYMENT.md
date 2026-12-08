@@ -155,6 +155,18 @@ Point your load balancer / orchestrator's health check at `GET /health` (outside
 returns `503` if the database is unreachable, `200` otherwise. `GET /api/v1/ping` is a liveness
 check with no dependency verification, for a faster/cheaper check if you need one.
 
+## Sign-in cookie
+
+The web app keeps its refresh token in an httpOnly cookie set by the API. For it to work:
+
+- `CORS_ALLOW_CREDENTIALS=true`, and `CORS_ALLOWED_ORIGINS` lists the frontend's exact origin.
+- Serve the API over **https** (the cookie is then `Secure` automatically).
+- Frontend and API on the **same site** (e.g. `app.example.com` + `api.example.com`, or one domain)
+  work with the default `REFRESH_COOKIE_SAMESITE=Strict`. On different sites, set it to `None`.
+
+After deploying this change, users signed in under the old version are moved to the cookie
+automatically on their next page load; nobody has to sign in again.
+
 ## Post-deploy checklist
 
 - [ ] `GET /health` returns `200`

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Helpers\MentionText;
 use App\Models\Task;
 use App\Models\User;
 use App\Repositories\MailQueueRepository;
@@ -406,10 +407,9 @@ final class MailService extends AbstractService
 
     private function excerpt(string $body, int $limit = 240): string
     {
-        // @[Full Name] is the editor's raw storage syntax for a mention (see
-        // CommentService::MENTION_PATTERN); an email excerpt should read the
-        // way the comment displays in the app, not show the markup.
-        $readable = (string) preg_replace('/@\[([^\]]{1,100})\]/u', '@$1', $body);
+        // An email excerpt should read the way the comment displays in the
+        // app ("@Name"), not show the mention markup.
+        $readable = MentionText::readable($body);
         $plain    = trim((string) preg_replace('/\s+/', ' ', strip_tags($readable)));
 
         return mb_strlen($plain) > $limit ? mb_substr($plain, 0, $limit - 1) . '…' : $plain;

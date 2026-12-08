@@ -21,7 +21,7 @@ priorities, board status templates, SMTP/application settings).
 | ----------- | ------- |
 | PHP         | 8.2+ (`pdo`, `pdo_mysql`, `json`, `mbstring`, `zip`, `fileinfo`) |
 | Composer    | 2.x |
-| MySQL       | 8.0+ (or PostgreSQL / SQLite — see `DB_DRIVER`) |
+| MySQL       | 8.0+, or MariaDB 10.4+ (XAMPP). Other databases are not supported. |
 
 ## Getting started
 

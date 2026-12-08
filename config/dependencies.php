@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Controllers\IndexController;
 use App\Controllers\PasswordController;
 use App\Database\Database;
+use App\Helpers\RefreshTokenCookie;
 use App\Middleware\CorsMiddleware;
 use App\Repositories\MailQueueRepository;
 use App\Repositories\PasswordResetRepository;
@@ -63,6 +64,13 @@ return [
 
     TokenService::class => static fn (ContainerInterface $c): TokenService => new TokenService($c->get('settings')['jwt']),
 
+    RefreshTokenCookie::class => static fn (ContainerInterface $c): RefreshTokenCookie => new RefreshTokenCookie(
+        $c->get('settings')['jwt']['refresh_cookie'] + [
+            'lifetime' => $c->get('settings')['jwt']['refresh_ttl'],
+            'app_url'  => $c->get('settings')['app']['url'],
+        ],
+    ),
+
     PasswordService::class => static fn (ContainerInterface $c): PasswordService => new PasswordService(
         $c->get('settings')['security']['bcrypt_cost'],
     ),
@@ -109,6 +117,7 @@ return [
         $c->get(ResetPasswordRequestValidator::class),
         $c->get(ChangePasswordRequestValidator::class),
         (bool) $c->get('settings')['security']['expose_reset_token'],
+        $c->get(RefreshTokenCookie::class),
     ),
 
     // .env supplies the starting values; any row saved in the `settings`

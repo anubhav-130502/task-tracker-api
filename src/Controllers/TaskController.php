@@ -44,7 +44,20 @@ final class TaskController extends AbstractController
 
         $tasks = $this->tasks->list(AuthMiddleware::user($request), (int) $args['id'], $includeOldDone);
 
-        return $this->ok($response, ['tasks' => $tasks], 'Tasks retrieved.');
+        // A fingerprint of the board's state. The board polls with
+        // ?version=<the one it has>, and while nothing changed gets just
+        // {unchanged: true} back instead of every card again. (A query
+        // parameter rather than ETag/If-None-Match, so no CORS header has to
+        // be allowed or exposed for it.)
+        // The columns are part of it, so a renamed, added or reordered column
+        // reaches open boards too.
+        $version = substr(hash('sha256', json_encode([$tasks, $this->tasks->workflowOf((int) $args['id'])], JSON_THROW_ON_ERROR)), 0, 32);
+
+        if (($request->getQueryParams()['version'] ?? null) === $version) {
+            return $this->ok($response, ['unchanged' => true, 'version' => $version], 'No changes.');
+        }
+
+        return $this->ok($response, ['tasks' => $tasks, 'version' => $version], 'Tasks retrieved.');
     }
 
     /**
@@ -67,6 +80,14 @@ final class TaskController extends AbstractController
         return $this->ok($response, ['task' => $task], 'Task retrieved.');
     }
 
+    /** GET /api/v1/tasks/key/{key} - one task by its key ("TT-12"), for the standalone issue page. */
+    public function showByKey(Request $request, Response $response, array $args): Response
+    {
+        $task = $this->tasks->showByKey(AuthMiddleware::user($request), (string) $args['key']);
+
+        return $this->ok($response, ['task' => $task], 'Task retrieved.');
+    }
+
     /** POST /api/v1/boards/{id}/tasks */
     public function store(Request $request, Response $response, array $args): Response
     {
@@ -83,7 +104,7 @@ final class TaskController extends AbstractController
         return $this->created($response, ['task' => $this->tasks->show($actor, $task->id)], 'Task created.');
     }
 
-    /** PUT /api/v1/tasks/{id} */
+    /** PUT or PATCH /api/v1/tasks/{id} - partial: fields left out keep their value. */
     public function update(Request $request, Response $response, array $args): Response
     {
         $data  = $this->updateValidator->validate($this->body($request));
@@ -118,7 +139,12 @@ final class TaskController extends AbstractController
     /** DELETE /api/v1/tasks/{id} — soft delete. */
     public function destroy(Request $request, Response $response, array $args): Response
     {
-        $this->tasks->delete(AuthMiddleware::user($request), (int) $args['id']);
+        $this->tasks->delete(
+            AuthMiddleware::user($request),
+            (int) $args['id'],
+            RequestContext::clientIp($request),
+            RequestContext::userAgent($request),
+        );
 
         return $this->ok($response, [], 'Task deleted.');
     }

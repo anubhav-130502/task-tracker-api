@@ -21,13 +21,12 @@ trace where a value ends up.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `DB_DRIVER` | `mysql` | `mysql` \| `pgsql` \| `sqlite`. Only MySQL is exercised by the migrations/tests. |
+| `DB_DRIVER` | `mysql` | Must be `mysql` (MySQL 8+ or MariaDB 10.4+). The schema and queries use MySQL-only features - FULLTEXT search, `ON DUPLICATE KEY`, `INET6_ATON`, `CONVERT_TZ` - so other databases are not supported. |
 | `DB_HOST` | `127.0.0.1` | |
 | `DB_PORT` | `3306` | XAMPP's phpMyAdmin talks to MariaDB on 3306, a *different* server from a standalone MySQL install (often 3307) — point this at whichever one you're actually running. |
 | `DB_DATABASE` | `task_tracker` | Created by `php bin/migrate.php create-database` if missing. |
 | `DB_USERNAME` / `DB_PASSWORD` | `root` / *(empty)* | Use a least-privilege application user in production, not `root`. |
 | `DB_CHARSET` / `DB_COLLATION` | `utf8mb4` / `utf8mb4_unicode_ci` | Matches every migration; don't change without a full re-migration. |
-| `DB_SQLITE_PATH` | `database/database.sqlite` | Only read when `DB_DRIVER=sqlite`. |
 
 ### JWT
 
@@ -39,6 +38,10 @@ trace where a value ends up.
 | `JWT_ACCESS_TTL` | `3600` (1h) | Access token lifetime, seconds. |
 | `JWT_REFRESH_TTL` | `1209600` (14d) | Refresh token lifetime, seconds. Rotated on every use — see API_DOCUMENTATION.md. |
 | `JWT_LEEWAY` | `10` | Clock-skew tolerance, seconds. |
+| `REFRESH_COOKIE_SAMESITE` | `Strict` | The browser app's refresh token lives in an httpOnly cookie. `Strict` works whenever the frontend and API share a site (same registrable domain - ports don't matter). Use `None` only for a frontend on a different site; it forces `Secure`. |
+| `REFRESH_COOKIE_SECURE` | `auto` | `auto` = on when `APP_URL` is https. Must be on in production. |
+| `REFRESH_COOKIE_PATH` / `REFRESH_COOKIE_DOMAIN` | *(derived)* / *(none)* | Path defaults to the auth endpoints' own path (e.g. `/api/v1/auth`), so the cookie is not sent with every request. |
+| `REFRESH_COOKIE_NAME` | `tt_refresh` | |
 
 ### Security
 
@@ -76,7 +79,7 @@ the `settings` table and takes precedence over `.env` (see `SettingsRepository::
 | `CORS_ALLOWED_METHODS` | `GET,POST,PUT,PATCH,DELETE,OPTIONS` | |
 | `CORS_ALLOWED_HEADERS` | `Content-Type,Authorization,X-Requested-With,X-Request-Id` | |
 | `CORS_EXPOSED_HEADERS` | `X-Request-Id,Content-Disposition` | `Content-Disposition` must stay exposed — it carries the export filename; without it the browser's fetch/XHR can't read it cross-origin even though the header is present. |
-| `CORS_ALLOW_CREDENTIALS` | `false` | Set `true` only if the frontend sends cookies — this app authenticates via `Authorization: Bearer`, so it normally stays `false`. |
+| `CORS_ALLOW_CREDENTIALS` | `true` | Must be `true`: the app's auth calls (login, refresh, logout, change-password) carry the refresh-token cookie. API requests themselves still use `Authorization: Bearer`. |
 | `CORS_MAX_AGE` | `86400` | Preflight cache, seconds. |
 
 ### Logging

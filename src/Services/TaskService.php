@@ -18,6 +18,7 @@ use App\Repositories\ActivityLogRepository;
 use App\Repositories\AttachmentRepository;
 use App\Repositories\BoardRepository;
 use App\Repositories\BoardStatusRepository;
+use App\Repositories\BoardStatusTransitionRepository;
 use App\Repositories\LabelRepository;
 use App\Repositories\NotificationRepository;
 use App\Repositories\PriorityRepository;
@@ -25,6 +26,7 @@ use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
 use App\Repositories\TaskLabelRepository;
 use App\Repositories\TaskRepository;
+use App\Repositories\TaskWatcherRepository;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Log\LoggerInterface;
 
@@ -83,6 +85,7 @@ final class TaskService extends AbstractService
         private readonly TaskRepository $tasks,
         private readonly BoardRepository $boards,
         private readonly BoardStatusRepository $boardStatuses,
+        private readonly BoardStatusTransitionRepository $transitions,
         private readonly ProjectRepository $projects,
         private readonly ProjectMemberRepository $projectMembers,
         private readonly PriorityRepository $priorities,
@@ -94,6 +97,8 @@ final class TaskService extends AbstractService
         private readonly MailService $mail,
         private readonly TaskPolicy $policy,
         private readonly LoggerInterface $logger,
+        private readonly TaskWatcherRepository $watchers,
+        private readonly TaskLinkService $links,
     ) {
     }
 
@@ -156,13 +161,49 @@ final class TaskService extends AbstractService
 
         $this->policy->assertCanView($actor, $project, $this->projectRoleOf($project, $actor));
 
+        $parent = $task->parentTaskId !== null ? $this->tasks->findById($task->parentTaskId) : null;
+        $counts = $this->tasks->subtaskCounts([$task->id])[$task->id] ?? [];
+
         return $task->toArray() + [
+            'parent'      => $parent === null ? null : [
+                'id'       => $parent->id,
+                'task_key' => $parent->taskKey,
+                'title'    => $parent->title,
+            ],
+            'subtasks'    => $this->withExtras($this->tasks->subtasksOf($task->id)),
+            // Same counters the board's cards carry, so a card replaced by
+            // this response (after an edit) keeps its subtask progress.
+            'subtask_count' => $counts['total'] ?? 0,
+            'subtasks_done' => $counts['done'] ?? 0,
+            'links'         => $this->links->visibleLinks($actor, $task),
+            'watchers'      => $this->watchers->forTask($task->id),
+            'is_watching'   => $this->watchers->isWatching($task->id, $actor->id),
             'labels'      => $this->taskLabels->forTask($task->id),
             'attachments' => array_map(
                 static fn (Attachment $attachment): array => $attachment->toArray(),
                 $this->attachments->forTask($task->id),
             ),
         ];
+    }
+
+    /**
+     * One task by its key ("TT-12") - the standalone issue page's lookup.
+     *
+     * @return array<string, mixed>
+     */
+    public function showByKey(User $actor, string $key): array
+    {
+        $task = null;
+
+        if (preg_match('/^\s*([A-Za-z][A-Za-z0-9]*)-(\d+)\s*$/', $key, $m) === 1) {
+            $task = $this->tasks->findByKey(strtoupper($m[1]), (int) $m[2]);
+        }
+
+        if ($task === null) {
+            throw new NotFoundException(sprintf('There is no issue %s.', strtoupper(trim($key))));
+        }
+
+        return $this->show($actor, $task->id);
     }
 
     /**
@@ -190,9 +231,11 @@ final class TaskService extends AbstractService
         }
 
         $labelIds = $this->requireLabelIds($project->id, $data['label_ids'] ?? null);
+        $parentId = $this->resolveParent(null, $board->id, $data['parent_task_id'] ?? null);
 
         $attributes = [
             'uuid'             => Uuid::v4(),
+            'parent_task_id'   => $parentId,
             'project_id'       => $project->id,
             'board_id'         => $board->id,
             'board_status_id'  => (int) $status['id'],
@@ -203,6 +246,7 @@ final class TaskService extends AbstractService
             'description'      => $this->nullable($data['description'] ?? null),
             'type'             => (string) ($data['type'] ?? Task::TYPE_TASK),
             'estimate_minutes' => $this->nullableInt($data['estimate_minutes'] ?? null),
+            'spent_minutes'    => (int) ($data['spent_minutes'] ?? 0),
             'due_date'         => $this->nullable($data['due_date'] ?? null),
         ];
 
@@ -217,6 +261,12 @@ final class TaskService extends AbstractService
             $attributes['position'] = $this->tasks->nextPositionInStatus((int) $status['id']);
 
             $id = $this->tasks->createNext($project->id, $attributes);
+
+            // Created straight into a done column: it is closed from the start.
+            if ((bool) $status['is_final']) {
+                $this->tasks->stampCompletion($id, true);
+                $this->tasks->update($id, ['resolution' => Task::RESOLUTION_DONE]);
+            }
 
             if ($labelIds !== null) {
                 $this->taskLabels->sync($id, $labelIds, $actor->id);
@@ -291,19 +341,55 @@ final class TaskService extends AbstractService
 
         $labelIds = $this->requireLabelIds($project->id, $data['label_ids'] ?? null);
 
+        $parentId = array_key_exists('parent_task_id', $data)
+            ? $this->resolveParent($task, $task->boardId, $data['parent_task_id'])
+            : $task->parentTaskId;
+
         $attributes = [
-            'title'            => trim((string) $data['title']),
-            'description'      => $this->nullable($data['description'] ?? null),
+            // Every field: absent = unchanged, explicit null = cleared. (A
+            // missing description used to CLEAR it while a missing label_ids
+            // left labels alone.)
+            'title'            => array_key_exists('title', $data) ? trim((string) $data['title']) : $task->title,
+            'description'      => array_key_exists('description', $data)
+                ? $this->nullable($data['description'])
+                : $task->description,
             'type'             => (string) ($data['type'] ?? $task->type),
             'priority_id'      => $priorityId,
             'assignee_id'      => $assigneeId,
             'estimate_minutes' => array_key_exists('estimate_minutes', $data)
                 ? $this->nullableInt($data['estimate_minutes'])
                 : $task->estimateMinutes,
+            'spent_minutes'    => array_key_exists('spent_minutes', $data)
+                ? (int) ($data['spent_minutes'] ?? 0)
+                : $task->spentMinutes,
             'due_date' => array_key_exists('due_date', $data)
                 ? $this->nullable($data['due_date'])
                 : $task->dueDate,
+            'parent_task_id'   => $parentId,
         ];
+
+        // A resolution belongs to a closed card only: it can be changed
+        // ("done" -> "won't do"), but not added to or removed from a card's
+        // open/closed state, which is its column's job.
+        if (array_key_exists('resolution', $data)) {
+            $isClosed = (bool) ($task->status['is_final'] ?? false);
+
+            if ($isClosed && $data['resolution'] === null) {
+                throw new ValidationException(
+                    [['field' => 'resolution', 'message' => 'A card in a done column needs a resolution.']],
+                    'The given data was invalid.',
+                );
+            }
+
+            if (!$isClosed && $data['resolution'] !== null) {
+                throw new ValidationException(
+                    [['field' => 'resolution', 'message' => 'Only a card in a done column has a resolution. Move it there instead.']],
+                    'The given data was invalid.',
+                );
+            }
+
+            $attributes['resolution'] = $data['resolution'];
+        }
 
         // Fields and labels change together or not at all.
         $this->tasks->atomically(function () use ($task, $attributes, $labelIds, $actor): void {
@@ -356,6 +442,9 @@ final class TaskService extends AbstractService
             || $before->description !== $attributes['description']
             || $before->type !== $attributes['type']
             || $before->estimateMinutes !== $attributes['estimate_minutes']
+            || $before->spentMinutes !== $attributes['spent_minutes']
+            || $before->parentTaskId !== $attributes['parent_task_id']
+            || ($attributes['resolution'] ?? $before->resolution) !== $before->resolution
             || $before->dueDate !== $attributes['due_date'];
 
         if ($generalFieldsChanged) {
@@ -479,7 +568,7 @@ final class TaskService extends AbstractService
     {
         $recipients = [];
 
-        foreach ([$task->reporter, $task->assignee] as $person) {
+        foreach ([$task->reporter, $task->assignee, ...$this->watchers->recipientsFor($task->id)] as $person) {
             if ($person === null || (int) $person['id'] === $actor->id) {
                 continue;
             }
@@ -594,7 +683,9 @@ final class TaskService extends AbstractService
         // queue up instead of each reordering from a stale snapshot. The
         // card's SOURCE column is re-read under that lock too - someone else
         // may have moved it since $task was loaded above.
-        $sourceStatus = $this->tasks->atomically(function () use ($actor, $project, $task, $targetStatus, $targetStatusId, $targetIndex, $ip, $userAgent): array {
+        $changes = [];
+
+        $sourceStatus = $this->tasks->atomically(function () use ($actor, $project, $task, $data, $targetStatus, $targetStatusId, $targetIndex, $ip, $userAgent, &$changes): array {
             $this->boards->lockForUpdate($task->boardId);
 
             $current        = $this->requireTask($task->id);
@@ -602,6 +693,26 @@ final class TaskService extends AbstractService
             $sourceStatus   = $sourceStatusId === $targetStatusId
                 ? $targetStatus
                 : $this->requireBoardStatus($task->boardId, $sourceStatusId);
+
+            // The board's workflow and the destination's requirements apply
+            // only to a real change of column, never to reordering one.
+            if ($sourceStatusId !== $targetStatusId) {
+                $allowed = $this->transitions->allowedFrom($sourceStatusId);
+
+                if ($allowed !== [] && !in_array($targetStatusId, $allowed, true)) {
+                    throw new ValidationException(
+                        [['field' => 'board_status_id', 'message' => sprintf(
+                            "On this board, cards can't move from %s to %s.",
+                            $sourceStatus['name'],
+                            $targetStatus['name'],
+                        )]],
+                        sprintf("Cards can't move from %s to %s.", $sourceStatus['name'], $targetStatus['name']),
+                    );
+                }
+
+                $changes = $this->transitionChanges($current, $project, $targetStatus, $data);
+                $this->tasks->update($task->id, $changes);
+            }
 
             $destinationIds = $this->tasks->idsInStatus($targetStatusId, $task->id);
             $index          = min($targetIndex, count($destinationIds));
@@ -629,13 +740,19 @@ final class TaskService extends AbstractService
                     $task->id,
                     'status_changed',
                     sprintf(
-                        '%s moved %s from %s to %s',
+                        '%s moved %s from %s to %s%s',
                         $this->displayName($actor),
                         $task->taskKey,
                         $sourceStatus['name'],
                         $targetStatus['name'],
+                        isset($changes['resolution']) && $changes['resolution'] !== Task::RESOLUTION_DONE
+                            ? ' (' . self::resolutionLabel($changes['resolution']) . ')'
+                            : '',
                     ),
-                    ['before' => ['status' => $sourceStatus['name']], 'after' => ['status' => $targetStatus['name']]],
+                    [
+                        'before' => ['status' => $sourceStatus['name'], 'resolution' => $current->resolution],
+                        'after'  => ['status' => $targetStatus['name'], 'resolution' => $changes['resolution'] ?? null],
+                    ],
                     $ip,
                     $userAgent,
                 );
@@ -649,6 +766,30 @@ final class TaskService extends AbstractService
         // Notifications/email only after the move has committed.
         $updated = $this->requireTask($task->id);
 
+        // An assignee or time spent given with the move is an edit like any
+        // other: logged, and the new assignee told.
+        if (array_key_exists('assignee_id', $changes) || array_key_exists('spent_minutes', $changes)) {
+            $this->logFieldChanges(
+                $actor,
+                $project,
+                $task,
+                $updated,
+                [
+                    'title'            => $task->title,
+                    'description'      => $task->description,
+                    'type'             => $task->type,
+                    'estimate_minutes' => $task->estimateMinutes,
+                    'spent_minutes'    => $changes['spent_minutes'] ?? $task->spentMinutes,
+                    'parent_task_id'   => $task->parentTaskId,
+                    'due_date'         => $task->dueDate,
+                ],
+                $task->priorityId,
+                $changes['assignee_id'] ?? $task->assigneeId,
+                $ip,
+                $userAgent,
+            );
+        }
+
         if ($sourceStatusId !== $targetStatusId) {
             $this->notifyStatusChange(
                 $actor,
@@ -661,6 +802,8 @@ final class TaskService extends AbstractService
         }
 
         if (!$sourceStatus['is_final'] && $targetStatus['is_final']) {
+            $completed = $updated->resolution === Task::RESOLUTION_DONE;
+
             foreach ($this->watcherRecipients($updated, $actor) as $recipient) {
                 $this->notifications->create(
                     (int) $recipient['id'],
@@ -668,10 +811,16 @@ final class TaskService extends AbstractService
                     $project->id,
                     $updated->id,
                     'task.completed',
-                    sprintf('%s was completed', $updated->taskKey),
+                    $completed
+                        ? sprintf('%s was completed', $updated->taskKey)
+                        : sprintf('%s was closed as %s', $updated->taskKey, self::resolutionLabel((string) $updated->resolution)),
                     $updated->title,
                 );
-                $this->mail->sendTaskCompleted($recipient, $updated, $actor);
+
+                // The "task completed" email is about delivered work only.
+                if ($completed) {
+                    $this->mail->sendTaskCompleted($recipient, $updated, $actor);
+                }
             }
         }
 
@@ -686,14 +835,35 @@ final class TaskService extends AbstractService
         return $updated;
     }
 
-    public function delete(User $actor, int $taskId): void
+    public function delete(User $actor, int $taskId, ?string $ip = null, ?string $userAgent = null): void
     {
         $task    = $this->requireTask($taskId);
         $project = $this->requireProject($task->projectId);
 
         $this->policy->assertCanDelete($actor, $project, $this->projectRoleOf($project, $actor));
 
-        $this->tasks->softDelete($task->id);
+        // A card's subtasks go with it, with the same timestamp (so a restore
+        // by hand can bring back exactly what went together).
+        $subtasks = $this->tasks->subtasksOf($task->id);
+
+        $this->tasks->atomically(function () use ($actor, $project, $task, $subtasks, $ip, $userAgent): void {
+            $deletedAt = gmdate('Y-m-d H:i:s');
+            $this->tasks->softDelete($task->id, $deletedAt);
+            $this->tasks->softDeleteSubtasks($task->id, $deletedAt);
+
+            $this->activityLogs->log(
+                $actor->id,
+                $project->id,
+                'task',
+                $task->id,
+                'deleted',
+                sprintf('%s deleted %s (%s)', $this->displayName($actor), $task->taskKey, $task->title)
+                    . ($subtasks === [] ? '' : sprintf(' and its %d %s', count($subtasks), count($subtasks) === 1 ? 'subtask' : 'subtasks')),
+                $subtasks === [] ? null : ['subtasks' => array_map(static fn (Task $t): string => $t->taskKey, $subtasks)],
+                $ip,
+                $userAgent,
+            );
+        });
 
         $this->logger->info('Task deleted', ['actor_id' => $actor->id, 'task_id' => $task->id]);
     }
@@ -968,7 +1138,7 @@ final class TaskService extends AbstractService
         ];
     }
 
-    public function removeAttachment(User $actor, int $attachmentId): void
+    public function removeAttachment(User $actor, int $attachmentId, ?string $ip = null, ?string $userAgent = null): void
     {
         $attachment = $this->requireAttachment($attachmentId);
         $task       = $this->requireTask($attachment->taskId);
@@ -976,8 +1146,23 @@ final class TaskService extends AbstractService
 
         $this->policy->assertCanUpdate($actor, $project, $this->projectRoleOf($project, $actor));
 
-        $this->attachments->softDelete($attachment->id);
+        $this->tasks->atomically(function () use ($actor, $project, $task, $attachment, $ip, $userAgent): void {
+            $this->attachments->softDelete($attachment->id);
 
+            $this->activityLogs->log(
+                $actor->id,
+                $project->id,
+                'task',
+                $task->id,
+                'attachment_removed',
+                sprintf('%s removed %s from %s', $this->displayName($actor), $attachment->originalName, $task->taskKey),
+                null,
+                $ip,
+                $userAgent,
+            );
+        });
+
+        // Only once the removal is recorded: a failed save keeps the file.
         $path = base_path($attachment->storagePath);
 
         if (is_file($path)) {
@@ -1144,16 +1329,147 @@ final class TaskService extends AbstractService
     {
         $ids = array_map(static fn (Task $task): int => $task->id, $tasks);
 
-        $labelsByTask = $this->taskLabels->forTasks($ids);
-        $countsByTask = $this->attachments->countForTasks($ids);
+        $labelsByTask   = $this->taskLabels->forTasks($ids);
+        $countsByTask   = $this->attachments->countForTasks($ids);
+        $subtasksByTask = $this->tasks->subtaskCounts($ids);
 
         return array_map(
             static fn (Task $task): array => $task->toArray() + [
                 'labels'           => $labelsByTask[$task->id] ?? [],
                 'attachment_count' => $countsByTask[$task->id] ?? 0,
+                'subtask_count'    => $subtasksByTask[$task->id]['total'] ?? 0,
+                'subtasks_done'    => $subtasksByTask[$task->id]['done'] ?? 0,
             ],
             $tasks,
         );
+    }
+
+    /**
+     * What entering $target changes on the card, checked against the
+     * column's required fields (board_statuses.required_fields):
+     *
+     *   - assignee / spent_time: the card must have one, or the move request
+     *     supplies it (assignee_id / spent_minutes);
+     *   - a final column always records a resolution - the one sent, or
+     *     'done' when the column doesn't require an explicit choice; any
+     *     other column clears it.
+     *
+     * Everything missing is reported at once, so the client can ask for it
+     * all in one step.
+     *
+     * @param array<string, mixed> $target A board_statuses row.
+     * @param array<string, mixed> $data   The validated move request.
+     *
+     * @return array<string, mixed> Columns to write on the task.
+     */
+    private function transitionChanges(Task $current, Project $project, array $target, array $data): array
+    {
+        $required = BoardStatusRepository::requiredFields($target['required_fields'] ?? '');
+        $name     = (string) $target['name'];
+        $changes  = [];
+        $missing  = [];
+
+        $assigneeId = $this->nullableInt($data['assignee_id'] ?? null);
+
+        if ($assigneeId !== null && $assigneeId !== $current->assigneeId) {
+            $this->assertAssigneeIsMember($project->id, $assigneeId);
+            $changes['assignee_id'] = $assigneeId;
+        }
+
+        if (in_array('assignee', $required, true) && ($changes['assignee_id'] ?? $current->assigneeId) === null) {
+            $missing[] = ['field' => 'assignee_id', 'message' => sprintf('Assign someone before moving it to %s.', $name)];
+        }
+
+        if (isset($data['spent_minutes'])) {
+            $changes['spent_minutes'] = max(0, (int) $data['spent_minutes']);
+        }
+
+        if (in_array('spent_time', $required, true) && ($changes['spent_minutes'] ?? $current->spentMinutes) <= 0) {
+            $missing[] = ['field' => 'spent_minutes', 'message' => sprintf('Log the time spent before moving it to %s.', $name)];
+        }
+
+        if ((bool) $target['is_final']) {
+            $resolution = $data['resolution'] ?? null;
+
+            if ($resolution === null && in_array('resolution', $required, true)) {
+                $missing[] = ['field' => 'resolution', 'message' => sprintf('Choose how it was resolved before moving it to %s.', $name)];
+            }
+
+            $changes['resolution'] = $resolution ?? Task::RESOLUTION_DONE;
+        } else {
+            $changes['resolution'] = null;
+        }
+
+        if ($missing !== []) {
+            throw new ValidationException($missing, sprintf('%s needs more before this card can move there.', $name));
+        }
+
+        return $changes;
+    }
+
+    public static function resolutionLabel(string $resolution): string
+    {
+        return match ($resolution) {
+            'done'             => 'Done',
+            'wont_do'          => "Won't do",
+            'duplicate'        => 'Duplicate',
+            'cannot_reproduce' => 'Cannot reproduce',
+            default            => $resolution,
+        };
+    }
+
+    /**
+     * Validates a requested parent for $self (null while creating). One level
+     * only: a subtask has no subtasks, and a card with subtasks can't become
+     * one. The parent must be on the same board - a subtask is a card on the
+     * board like any other.
+     */
+    private function resolveParent(?Task $self, int $boardId, mixed $value): ?int
+    {
+        $parentId = $this->nullableInt($value);
+
+        if ($parentId === null) {
+            return null;
+        }
+
+        $fail = static fn (string $message): ValidationException => new ValidationException(
+            [['field' => 'parent_task_id', 'message' => $message]],
+            'The given data was invalid.',
+        );
+
+        if ($self !== null && $parentId === $self->id) {
+            throw $fail('A task cannot be its own parent.');
+        }
+
+        $parent = $this->tasks->findById($parentId);
+
+        if ($parent === null || $parent->boardId !== $boardId) {
+            throw $fail('The parent task must be on the same board.');
+        }
+
+        if ($parent->parentTaskId !== null) {
+            throw $fail(sprintf('%s is itself a subtask; subtasks cannot have subtasks.', $parent->taskKey));
+        }
+
+        if ($self !== null && $self->parentTaskId !== $parentId && $this->tasks->hasSubtasks($self->id)) {
+            throw $fail('This task has subtasks of its own, so it cannot become a subtask.');
+        }
+
+        return $parentId;
+    }
+
+    /**
+     * The board's columns and workflow - for the board's live-update version
+     * (see TaskController::index), called only after list() has authorised.
+     *
+     * @return array<string, mixed>
+     */
+    public function workflowOf(int $boardId): array
+    {
+        return [
+            'statuses'    => $this->boardStatuses->forBoard($boardId),
+            'transitions' => $this->transitions->forBoard($boardId),
+        ];
     }
 
     private function nullable(mixed $value): ?string

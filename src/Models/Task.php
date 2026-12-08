@@ -24,6 +24,10 @@ final class Task extends AbstractModel
 
     public const TYPES = [self::TYPE_TASK, self::TYPE_BUG, self::TYPE_STORY, self::TYPE_EPIC];
 
+    /** How a card can be closed; 'done' is the only one that counts as completed work in reports. */
+    public const RESOLUTION_DONE = 'done';
+    public const RESOLUTIONS     = ['done', 'wont_do', 'duplicate', 'cannot_reproduce'];
+
     private function __construct(
         public readonly int $id,
         public readonly string $uuid,
@@ -50,6 +54,8 @@ final class Task extends AbstractModel
         public readonly array $status,
         public readonly ?array $reporter,
         public readonly ?array $assignee,
+        /** How the card was closed (RESOLUTIONS); null while it is open. */
+        public readonly ?string $resolution = null,
     ) {
     }
 
@@ -113,9 +119,11 @@ final class Task extends AbstractModel
                 'slug'     => (string) ($attributes['status_slug'] ?? ''),
                 'color'    => (string) ($attributes['status_color'] ?? '#94A3B8'),
                 'category' => (string) ($attributes['status_category'] ?? 'todo'),
+                'is_final' => (bool) ($attributes['status_is_final'] ?? false),
             ],
             reporter: $reporter,
             assignee: $assignee,
+            resolution: $attributes['resolution'] ?? null,
         );
     }
 
@@ -141,6 +149,7 @@ final class Task extends AbstractModel
             'spent_minutes'    => $this->spentMinutes,
             'due_date'         => $this->dueDate,
             'completed_at'     => self::toIso8601($this->completedAt),
+            'resolution'       => $this->resolution,
             'priority'         => $this->priority,
             'status'           => $this->status,
             'reporter'         => $this->reporter,

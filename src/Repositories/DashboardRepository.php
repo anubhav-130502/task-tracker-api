@@ -32,9 +32,9 @@ final class DashboardRepository extends AbstractRepository
 
         $row = $this->fetchOne(
             "SELECT
-                SUM(CASE WHEN bs.category <> 'done' THEN 1 ELSE 0 END) AS assigned,
-                SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today THEN 1 ELSE 0 END) AS overdue,
-                SUM(CASE WHEN t.completed_at IS NOT NULL THEN 1 ELSE 0 END) AS completed
+                SUM(CASE WHEN t.resolution IS NULL THEN 1 ELSE 0 END) AS assigned,
+                SUM(CASE WHEN t.resolution IS NULL AND t.due_date IS NOT NULL AND t.due_date < :today THEN 1 ELSE 0 END) AS overdue,
+                SUM(CASE WHEN t.resolution = 'done' THEN 1 ELSE 0 END) AS completed
              FROM tasks t
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
              WHERE t.assignee_id = :user AND t.deleted_at IS NULL" . $filterSql,
@@ -88,7 +88,7 @@ final class DashboardRepository extends AbstractRepository
             "SELECT bs.name, bs.color, COUNT(*) AS count
              FROM tasks t
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
-             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND bs.category <> 'done'" . $filterSql . "
+             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND t.resolution IS NULL" . $filterSql . "
              GROUP BY bs.id, bs.name, bs.color, bs.position
              ORDER BY bs.position ASC",
             ['user' => $userId] + $bindings,
@@ -120,7 +120,7 @@ final class DashboardRepository extends AbstractRepository
              FROM tasks t
              INNER JOIN projects p ON p.id = t.project_id
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
-             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND bs.category <> 'done'" . $filterSql . "
+             WHERE t.assignee_id = :user AND t.deleted_at IS NULL AND t.resolution IS NULL" . $filterSql . "
              GROUP BY p.id, p.code, p.name, p.color
              ORDER BY count DESC, p.name ASC
              LIMIT 8",
@@ -159,7 +159,7 @@ final class DashboardRepository extends AbstractRepository
             sprintf(
                 "SELECT DATE(CONVERT_TZ(t.completed_at, '+00:00', :offset_a)) AS date, COUNT(*) AS count
                  FROM tasks t
-                 WHERE t.assignee_id = :user AND t.completed_at IS NOT NULL
+                 WHERE t.assignee_id = :user AND t.completed_at IS NOT NULL AND t.resolution = 'done'
                    AND CONVERT_TZ(t.completed_at, '+00:00', :offset_b) >= DATE_SUB(:today, INTERVAL %d DAY)%s
                  GROUP BY date
                  ORDER BY date ASC",

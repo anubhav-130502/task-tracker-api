@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Helpers\RefreshTokenCookie;
 use App\Helpers\RequestContext;
 use App\Middleware\AuthMiddleware;
 use App\Services\PasswordResetService;
@@ -24,6 +25,7 @@ final class PasswordController extends AbstractController
         private readonly ResetPasswordRequestValidator $resetValidator,
         private readonly ChangePasswordRequestValidator $changeValidator,
         private readonly bool $exposeResetToken,
+        private readonly RefreshTokenCookie $cookie,
     ) {
     }
 
@@ -97,9 +99,11 @@ final class PasswordController extends AbstractController
             ip:              RequestContext::clientIp($request),
         );
 
+        // Every session was just ended; the browser app's replacement refresh
+        // token goes into its cookie (see RefreshTokenCookie).
         return $this->ok(
-            $response,
-            $tokens,
+            $this->cookie->deliver($request, $response, $tokens),
+            $this->cookie->bodyTokens($request, $tokens),
             'Your password has been changed. All other sessions have been signed out.',
         );
     }

@@ -17,7 +17,7 @@ final class ReportRepository extends AbstractRepository
 {
     /**
      * One row per project visible to the caller: task counts by column
-     * category plus how many are overdue. LEFT JOINs (not INNER) so a
+     * state (completed = resolution 'done'; open cards by column category) plus how many are overdue. LEFT JOINs (not INNER) so a
      * brand-new project with zero tasks still gets a 0%-progress row rather
      * than being silently absent from the report.
      *
@@ -31,10 +31,11 @@ final class ReportRepository extends AbstractRepository
         $rows = $this->fetchAll(
             "SELECT p.id, p.code, p.name, p.color, p.status,
                     COUNT(t.id) AS total_tasks,
-                    SUM(CASE WHEN bs.category = 'done' THEN 1 ELSE 0 END) AS completed_tasks,
-                    SUM(CASE WHEN bs.category = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_tasks,
-                    SUM(CASE WHEN bs.category = 'todo' THEN 1 ELSE 0 END) AS todo_tasks,
-                    SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today
+                    SUM(CASE WHEN t.resolution = 'done' THEN 1 ELSE 0 END) AS completed_tasks,
+                    SUM(CASE WHEN t.resolution IS NOT NULL AND t.resolution <> 'done' THEN 1 ELSE 0 END) AS dropped_tasks,
+                    SUM(CASE WHEN t.id IS NOT NULL AND t.resolution IS NULL AND bs.category = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_tasks,
+                    SUM(CASE WHEN t.id IS NOT NULL AND t.resolution IS NULL AND bs.category <> 'in_progress' THEN 1 ELSE 0 END) AS todo_tasks,
+                    SUM(CASE WHEN t.resolution IS NULL AND t.due_date IS NOT NULL AND t.due_date < :today
                               THEN 1 ELSE 0 END) AS overdue_tasks
              FROM projects p
              LEFT JOIN tasks t ON t.project_id = p.id AND t.deleted_at IS NULL
@@ -48,6 +49,11 @@ final class ReportRepository extends AbstractRepository
         return array_map(static function (array $row): array {
             $total     = (int) $row['total_tasks'];
             $completed = (int) $row['completed_tasks'];
+            // Closed as won't do / duplicate / cannot reproduce: not work
+            // that was delivered, and not work that is still to do either -
+            // left out of the percentage both ways.
+            $dropped   = (int) $row['dropped_tasks'];
+            $countable = $total - $dropped;
 
             return [
                 'id'                => (int) $row['id'],
@@ -60,7 +66,8 @@ final class ReportRepository extends AbstractRepository
                 'in_progress_tasks' => (int) $row['in_progress_tasks'],
                 'todo_tasks'        => (int) $row['todo_tasks'],
                 'overdue_tasks'     => (int) $row['overdue_tasks'],
-                'percent_complete'  => $total === 0 ? 0 : (int) round(($completed / $total) * 100),
+                'closed_other_tasks' => $dropped,
+                'percent_complete'  => $countable <= 0 ? 0 : (int) round(($completed / $countable) * 100),
             ];
         }, $rows);
     }
@@ -77,10 +84,10 @@ final class ReportRepository extends AbstractRepository
         $rows = $this->fetchAll(
             "SELECT u.id, u.uuid, u.first_name, u.last_name, u.email,
                     r.name AS role_name, r.slug AS role_slug,
-                    SUM(CASE WHEN bs.category <> 'done' THEN 1 ELSE 0 END) AS assigned_count,
-                    SUM(CASE WHEN bs.category = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_count,
-                    SUM(CASE WHEN bs.category = 'done' THEN 1 ELSE 0 END) AS completed_count,
-                    SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today
+                    SUM(CASE WHEN t.id IS NOT NULL AND t.resolution IS NULL THEN 1 ELSE 0 END) AS assigned_count,
+                    SUM(CASE WHEN t.resolution IS NULL AND bs.category = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_count,
+                    SUM(CASE WHEN t.resolution = 'done' THEN 1 ELSE 0 END) AS completed_count,
+                    SUM(CASE WHEN t.resolution IS NULL AND t.due_date IS NOT NULL AND t.due_date < :today
                               THEN 1 ELSE 0 END) AS overdue_count
              FROM users u
              INNER JOIN roles r ON r.id = u.role_id
@@ -136,7 +143,7 @@ final class ReportRepository extends AbstractRepository
         string $direction = 'asc',
     ): array {
         return $this->tasksReport(
-            statusCondition: "bs.category = 'done'",
+            statusCondition: "t.resolution = 'done'",
             defaultOrderBy: 't.completed_at DESC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,
@@ -159,7 +166,7 @@ final class ReportRepository extends AbstractRepository
         string $direction = 'asc',
     ): array {
         return $this->tasksReport(
-            statusCondition: "bs.category <> 'done'",
+            statusCondition: 't.resolution IS NULL',
             defaultOrderBy: 't.due_date IS NULL, t.due_date ASC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,
@@ -183,7 +190,7 @@ final class ReportRepository extends AbstractRepository
         string $direction = 'asc',
     ): array {
         return $this->tasksReport(
-            statusCondition: "bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today",
+            statusCondition: 't.resolution IS NULL AND t.due_date IS NOT NULL AND t.due_date < :today',
             defaultOrderBy: 't.due_date ASC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,

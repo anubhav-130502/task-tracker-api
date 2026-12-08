@@ -36,6 +36,8 @@ final class User extends AbstractModel
         public readonly ?string $updatedAt,
         public readonly ?string $deletedAt,
         public readonly ?Role $role,
+        /** See migration 027 and AuthMiddleware: access tokens older than this are rejected. */
+        public readonly int $tokenVersion = 0,
     ) {
     }
 
@@ -61,6 +63,7 @@ final class User extends AbstractModel
             createdAt:       $attributes['created_at'] ?? null,
             updatedAt:       $attributes['updated_at'] ?? null,
             deletedAt:       $attributes['deleted_at'] ?? null,
+            tokenVersion:    (int) ($attributes['token_version'] ?? 0),
             role:            isset($attributes['role_slug']) ? Role::fromArray([
                 'id'          => $attributes['role_id'],
                 'name'        => $attributes['role_name'] ?? '',

@@ -114,27 +114,27 @@ SET @prio_low     = (SELECT id FROM priorities WHERE slug = 'low');
 -- Tasks
 -- ---------------------------------------------------------------------------
 INSERT INTO tasks (uuid, project_id, board_id, board_status_id, priority_id, reporter_id, assignee_id,
-                   task_number, title, description, type, position, estimate_minutes, spent_minutes, due_date, completed_at)
+                   task_number, title, description, type, position, estimate_minutes, spent_minutes, due_date, completed_at, resolution)
 VALUES
     (UUID(), @project_id, @board_id, @st_done,     @prio_high,    @manager_id, @employee_id, 1,
      'Set up the Slim 4 API foundation',
      'Bootstrap the backend: DI container, middleware pipeline, error handling and the JSON envelope.',
-     'task', 1, 480, 450, DATE_SUB(CURRENT_DATE, INTERVAL 2 DAY), NOW()),
+     'task', 1, 480, 450, DATE_SUB(CURRENT_DATE, INTERVAL 2 DAY), NOW(), 'done'),
 
     (UUID(), @project_id, @board_id, @st_progress, @prio_highest, @manager_id, @employee_id, 2,
      'Design and migrate the database schema',
      'Normalised MySQL schema with foreign keys, indexes, cascades and soft deletes.',
-     'task', 1, 600, 240, DATE_ADD(CURRENT_DATE, INTERVAL 3 DAY), NULL),
+     'task', 1, 600, 240, DATE_ADD(CURRENT_DATE, INTERVAL 3 DAY), NULL, NULL),
 
     (UUID(), @project_id, @board_id, @st_todo,     @prio_high,    @manager_id, NULL, 3,
      'Implement JWT authentication endpoints',
      'Register, login, refresh with rotation, logout and the authenticated profile endpoint.',
-     'story', 1, 720, 0, DATE_ADD(CURRENT_DATE, INTERVAL 10 DAY), NULL),
+     'story', 1, 720, 0, DATE_ADD(CURRENT_DATE, INTERVAL 10 DAY), NULL, NULL),
 
     (UUID(), @project_id, @board_id, @st_backlog,  @prio_low,     @employee_id, NULL, 4,
      'Write API reference documentation',
      'Document every endpoint, the response envelope and the error codes.',
-     'task', 1, 240, 0, NULL, NULL)
+     'task', 1, 240, 0, NULL, NULL, NULL)
 ON DUPLICATE KEY UPDATE
     title           = VALUES(title),
     description     = VALUES(description),
