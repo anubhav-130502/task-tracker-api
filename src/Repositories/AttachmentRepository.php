@@ -22,7 +22,7 @@ final class AttachmentRepository extends AbstractRepository
     public function forTask(int $taskId): array
     {
         $rows = $this->fetchAll(
-            self::SELECT . ' WHERE a.task_id = :task AND a.deleted_at IS NULL ORDER BY a.created_at ASC',
+            self::SELECT . ' WHERE a.task_id = :task AND a.deleted_at IS NULL ORDER BY a.created_at ASC, a.id ASC',
             ['task' => $taskId],
         );
 
@@ -74,6 +74,31 @@ final class AttachmentRepository extends AbstractRepository
     public function create(array $attributes): int
     {
         return $this->insert('attachments', $attributes);
+    }
+
+    /**
+     * Stored files whose TASK has been deleted for more than $days days -
+     * what bin/purge-attachments.php removes from disk. (An attachment
+     * deleted on its own is unlinked immediately by TaskService.) Rows are
+     * kept as a record; only the bytes go.
+     *
+     * @return list<array{id:int, storage_path:string}>
+     */
+    public function filesOfTasksDeletedBefore(int $days): array
+    {
+        $rows = $this->fetchAll(
+            'SELECT a.id, a.storage_path
+             FROM attachments a
+             INNER JOIN tasks t ON t.id = a.task_id
+             WHERE t.deleted_at IS NOT NULL AND t.deleted_at < NOW() - INTERVAL :days DAY
+             ORDER BY a.id',
+            ['days' => $days],
+        );
+
+        return array_map(
+            static fn (array $row): array => ['id' => (int) $row['id'], 'storage_path' => (string) $row['storage_path']],
+            $rows,
+        );
     }
 
     public function softDelete(int $id): void

@@ -34,6 +34,19 @@ final class RateLimitRepository extends AbstractRepository
         );
     }
 
+    /**
+     * Attempts recorded in the bucket's CURRENT window, without recording a
+     * new one - 0 if the bucket does not exist or its window has expired.
+     */
+    public function attempts(string $key, int $windowSeconds): int
+    {
+        return (int) $this->fetchColumn(
+            'SELECT attempts FROM rate_limits
+             WHERE bucket_key = :key AND window_started_at > NOW() - INTERVAL :window SECOND',
+            ['key' => $key, 'window' => $windowSeconds],
+        );
+    }
+
     public function clear(string $key): void
     {
         $this->execute('DELETE FROM rate_limits WHERE bucket_key = :key', ['key' => $key]);

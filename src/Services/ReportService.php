@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Exceptions\ForbiddenException;
 use App\Exceptions\ValidationException;
 use App\Helpers\Paginator;
+use App\Helpers\UserClock;
 use App\Models\Role;
 use App\Models\User;
 use App\Repositories\ReportRepository;
@@ -34,7 +35,7 @@ final class ReportService extends AbstractService
      */
     public function projectProgress(User $actor): array
     {
-        return $this->reports->projectProgress($this->projectPolicy->visibilityScope($actor));
+        return $this->reports->projectProgress($this->projectPolicy->visibilityScope($actor), UserClock::today($actor));
     }
 
     /**
@@ -44,7 +45,7 @@ final class ReportService extends AbstractService
     {
         $this->assertWorkloadAllowed($actor);
 
-        return $this->reports->employeeWorkload();
+        return $this->reports->employeeWorkload(UserClock::today($actor));
     }
 
     /**
@@ -72,7 +73,7 @@ final class ReportService extends AbstractService
         }
 
         $scope  = $this->projectPolicy->visibilityScope($actor);
-        $result = $this->taskRows($type, $scope, $projectId, $page, $perPage, $sort, $direction);
+        $result = $this->taskRows($type, $scope, UserClock::today($actor), $projectId, $page, $perPage, $sort, $direction);
 
         return Paginator::result($result['items'], $result['total'], $page, $perPage);
     }
@@ -83,6 +84,7 @@ final class ReportService extends AbstractService
     private function taskRows(
         string $type,
         ?int $scope,
+        string $today,
         ?int $projectId,
         int $page,
         int $perPage,
@@ -92,7 +94,7 @@ final class ReportService extends AbstractService
         return match ($type) {
             'completed-tasks' => $this->reports->completedTasks($scope, $projectId, $page, $perPage, $sort, $direction),
             'pending-tasks'   => $this->reports->pendingTasks($scope, $projectId, $page, $perPage, $sort, $direction),
-            'overdue-tasks'   => $this->reports->overdueTasks($scope, $projectId, $page, $perPage, $sort, $direction),
+            'overdue-tasks'   => $this->reports->overdueTasks($scope, $today, $projectId, $page, $perPage, $sort, $direction),
             default           => throw new ValidationException(
                 [['field' => 'type', 'message' => 'Unknown report type.']],
                 'The given data was invalid.',
@@ -138,7 +140,7 @@ final class ReportService extends AbstractService
 
         if (in_array($type, self::TASK_REPORTS, true)) {
             $scope = $this->projectPolicy->visibilityScope($actor);
-            $rows  = $this->taskRows($type, $scope, $projectId, 1, 0, null, 'asc')['items'];
+            $rows  = $this->taskRows($type, $scope, UserClock::today($actor), $projectId, 1, 0, null, 'asc')['items'];
 
             return [
                 'title'   => self::taskReportTitle($type),

@@ -70,6 +70,7 @@ return [
         // whether the password would have been correct.
         'login_max_attempts_per_account' => Env::int('LOGIN_MAX_ATTEMPTS_PER_ACCOUNT', 5),
         'login_max_attempts_per_ip'      => Env::int('LOGIN_MAX_ATTEMPTS_PER_IP', 20),
+        'login_max_attempts_per_account_global' => Env::int('LOGIN_MAX_ATTEMPTS_PER_ACCOUNT_GLOBAL', 50),
         // Forgot-password requests allowed from one IP within the window,
         // independent of the existing per-account throttle above (which only
         // limits repeat requests for the SAME account).
@@ -110,6 +111,8 @@ return [
     'logger' => [
         'name'  => (string) env('LOG_NAME', 'app'),
         'path'  => (string) env('LOG_PATH', 'storage/logs/app.log'),
-        'level' => (string) env('LOG_LEVEL', 'debug'),
+        // Unset LOG_LEVEL: debug locally, info in production (debug logs every
+        // request detail and grows the log fast).
+        'level' => (string) env('LOG_LEVEL', $appEnv === 'production' ? 'info' : 'debug'),
     ],
 ];

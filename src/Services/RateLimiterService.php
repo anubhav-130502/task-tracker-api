@@ -30,6 +30,18 @@ final class RateLimiterService extends AbstractService
     /**
      * Reset a bucket, e.g. after a successful login clears the failed-attempt count.
      */
+    /** Whether a bucket is already at its limit - checking does NOT count as an attempt. */
+    public function isLimited(string $key, int $maxAttempts, int $windowSeconds): bool
+    {
+        return $this->limits->attempts($key, $windowSeconds) >= $maxAttempts;
+    }
+
+    /** Record one attempt (e.g. a failed login) against a bucket. */
+    public function hit(string $key, int $windowSeconds): void
+    {
+        $this->limits->hit($key, $windowSeconds);
+    }
+
     public function clear(string $key): void
     {
         $this->limits->clear($key);

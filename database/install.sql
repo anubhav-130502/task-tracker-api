@@ -4,7 +4,7 @@
 --  GENERATED FILE - do not edit by hand.
 --  Rebuild with: php bin/build-install-sql.php
 --
---  Generated: 2026-12-08 06:40:02 UTC
+--  Generated: 2026-12-08 07:36:16 UTC
 --  Contents:  23 tables, reference data, demo workspace
 --
 --  Import via phpMyAdmin: Import tab -> choose this file -> Go
@@ -657,6 +657,7 @@ CREATE TABLE mail_queue (
 -- -------------------------------------------------------------------------
 
 -- 001_roles.sql
+ALTER TABLE roles AUTO_INCREMENT = 1;
 INSERT INTO roles (name, slug, description, level, is_system) VALUES
     ('Admin',    'admin',    'Full system access: manages users, roles and every project.', 100, 1),
     ('Manager',  'manager',  'Creates and runs projects, manages members, boards and tasks.', 50, 1),
@@ -667,6 +668,7 @@ ON DUPLICATE KEY UPDATE
     is_system   = VALUES(is_system);
 
 -- 002_priorities.sql
+ALTER TABLE priorities AUTO_INCREMENT = 1;
 INSERT INTO priorities (name, slug, level, color, icon, is_default) VALUES
     ('Lowest',  'lowest',  1, '#94A3B8', 'chevron-double-down', 0),
     ('Low',     'low',     2, '#38BDF8', 'chevron-down',        0),
@@ -680,6 +682,7 @@ ON DUPLICATE KEY UPDATE
     is_default = VALUES(is_default);
 
 -- 003_board_status_templates.sql
+ALTER TABLE board_status_templates AUTO_INCREMENT = 1;
 INSERT INTO board_status_templates (name, slug, category, color, position, is_default, is_final, board_type) VALUES
     ('Backlog',     'backlog',     'todo',        '#94A3B8', 1, 0, 0, 'kanban'),
     ('Todo',        'todo',        'todo',        '#3B82F6', 2, 1, 0, 'kanban'),

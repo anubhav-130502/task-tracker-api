@@ -26,7 +26,7 @@ final class CommentRepository extends AbstractRepository
     public function forTask(int $taskId): array
     {
         $rows = $this->fetchAll(
-            self::SELECT . ' WHERE c.task_id = :task AND c.deleted_at IS NULL ORDER BY c.created_at ASC',
+            self::SELECT . ' WHERE c.task_id = :task AND c.deleted_at IS NULL ORDER BY c.created_at ASC, c.id ASC',
             ['task' => $taskId],
         );
 

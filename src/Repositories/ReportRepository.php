@@ -23,9 +23,10 @@ final class ReportRepository extends AbstractRepository
      *
      * @return list<array<string, mixed>>
      */
-    public function projectProgress(?int $visibleToUserId): array
+    public function projectProgress(?int $visibleToUserId, string $today): array
     {
         [$visWhere, $bindings] = $this->visibilityClause('p', $visibleToUserId);
+        $bindings['today']     = $today;
 
         $rows = $this->fetchAll(
             "SELECT p.id, p.code, p.name, p.color, p.status,
@@ -33,7 +34,7 @@ final class ReportRepository extends AbstractRepository
                     SUM(CASE WHEN bs.category = 'done' THEN 1 ELSE 0 END) AS completed_tasks,
                     SUM(CASE WHEN bs.category = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_tasks,
                     SUM(CASE WHEN bs.category = 'todo' THEN 1 ELSE 0 END) AS todo_tasks,
-                    SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < CURDATE()
+                    SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today
                               THEN 1 ELSE 0 END) AS overdue_tasks
              FROM projects p
              LEFT JOIN tasks t ON t.project_id = p.id AND t.deleted_at IS NULL
@@ -71,7 +72,7 @@ final class ReportRepository extends AbstractRepository
      *
      * @return list<array<string, mixed>>
      */
-    public function employeeWorkload(): array
+    public function employeeWorkload(string $today): array
     {
         $rows = $this->fetchAll(
             "SELECT u.id, u.uuid, u.first_name, u.last_name, u.email,
@@ -79,7 +80,7 @@ final class ReportRepository extends AbstractRepository
                     SUM(CASE WHEN bs.category <> 'done' THEN 1 ELSE 0 END) AS assigned_count,
                     SUM(CASE WHEN bs.category = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_count,
                     SUM(CASE WHEN bs.category = 'done' THEN 1 ELSE 0 END) AS completed_count,
-                    SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < CURDATE()
+                    SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today
                               THEN 1 ELSE 0 END) AS overdue_count
              FROM users u
              INNER JOIN roles r ON r.id = u.role_id
@@ -88,6 +89,7 @@ final class ReportRepository extends AbstractRepository
              WHERE u.deleted_at IS NULL
              GROUP BY u.id, u.uuid, u.first_name, u.last_name, u.email, r.name, r.slug
              ORDER BY assigned_count DESC, u.first_name ASC",
+            ['today' => $today],
         );
 
         return array_map(static fn (array $row): array => [
@@ -173,6 +175,7 @@ final class ReportRepository extends AbstractRepository
      */
     public function overdueTasks(
         ?int $visibleToUserId,
+        string $today,
         ?int $projectId,
         int $page,
         int $perPage,
@@ -180,7 +183,7 @@ final class ReportRepository extends AbstractRepository
         string $direction = 'asc',
     ): array {
         return $this->tasksReport(
-            statusCondition: "bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < CURDATE()",
+            statusCondition: "bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today",
             defaultOrderBy: 't.due_date ASC, t.id DESC',
             visibleToUserId: $visibleToUserId,
             projectId: $projectId,
@@ -188,6 +191,7 @@ final class ReportRepository extends AbstractRepository
             perPage: $perPage,
             sort: $sort,
             direction: $direction,
+            extraBindings: ['today' => $today],
         );
     }
 
@@ -203,6 +207,7 @@ final class ReportRepository extends AbstractRepository
         int $perPage,
         ?string $sort,
         string $direction,
+        array $extraBindings = [],
     ): array {
         // No client sort chosen: keep each report's own natural order (most
         // recently completed first, soonest-due first, ...) exactly as
@@ -217,6 +222,7 @@ final class ReportRepository extends AbstractRepository
         }
 
         [$visWhere, $bindings] = $this->visibilityClause('p', $visibleToUserId);
+        $bindings += $extraBindings;
 
         $where = "t.deleted_at IS NULL {$visWhere} AND ({$statusCondition})";
 

@@ -49,8 +49,9 @@ trace where a value ends up.
 | `PASSWORD_RESET_THROTTLE` | `60` | Minimum seconds between reset requests **for the same account**. |
 | `EXPOSE_RESET_TOKEN` | `true` | Dev convenience: returns the raw reset token in the API response so the flow works without a mailer. **Forced off automatically whenever `APP_ENV=production`** regardless of this value — verified in `config/settings.php`. Still, set it `false` explicitly outside local dev. |
 | `THROTTLE_WINDOW` | `900` (15m) | Rolling window shared by the three rate limits below. |
-| `LOGIN_MAX_ATTEMPTS_PER_ACCOUNT` | `5` | Failed logins allowed for one account inside the window before `429`. |
+| `LOGIN_MAX_ATTEMPTS_PER_ACCOUNT` | `5` | Failed logins allowed for one account **from one IP** inside the window before `429`. Blocks only that IP, so an attacker cannot lock the real user out from elsewhere. |
 | `LOGIN_MAX_ATTEMPTS_PER_IP` | `20` | Failed logins allowed from one IP (across any account) inside the window. |
+| `LOGIN_MAX_ATTEMPTS_PER_ACCOUNT_GLOBAL` | `50` | Failed logins allowed for one account across **all** IPs inside the window - the backstop against a distributed attack on a single account. Only failures count toward any of these limits. |
 | `PASSWORD_RESET_MAX_ATTEMPTS_PER_IP` | `10` | Forgot-password requests allowed from one IP inside the window, independent of the per-account throttle above. |
 
 ### Mail (PHPMailer)

@@ -125,6 +125,23 @@ after changing SMTP settings). `php bin/mail-worker.php --status` prints queue c
 retry with backoff and are marked `failed` after 5 attempts; `last_error` on the row says why.
 With `MAIL_MAILER=log` the worker is not needed — emails are written to `storage/logs/mail/` at once.
 
+### Attachment cleanup (recommended, daily)
+
+Deleting a task, board or project keeps its uploaded files for 30 days in case it has to be restored by
+hand. `bin/purge-attachments.php` removes the files of tasks deleted longer ago than that. Without it,
+`storage/uploads/` only ever grows.
+
+```bash
+# Linux cron - 03:30 every night
+30 3 * * * cd /path/to/task-tracker-api && php bin/purge-attachments.php >> storage/logs/purge.log 2>&1
+
+# Windows (XAMPP) Task Scheduler
+schtasks /Create /SC DAILY /ST 03:30 /TN "TaskTracker Attachment Cleanup" /TR "C:\xampp\php\php.exe C:\xampp\htdocs\task-tracker-api\bin\purge-attachments.php"
+```
+
+`--dry-run` lists what would go without deleting anything; `--days=N` changes the grace period. It only
+ever deletes inside `storage/uploads/`, and is safe to run repeatedly.
+
 ### Optional cleanup
 
 Two cleanup queries exist but are not scheduled

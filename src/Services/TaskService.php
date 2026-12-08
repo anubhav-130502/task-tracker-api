@@ -25,7 +25,6 @@ use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
 use App\Repositories\TaskLabelRepository;
 use App\Repositories\TaskRepository;
-use App\Repositories\UserRepository;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Log\LoggerInterface;
 
@@ -92,7 +91,6 @@ final class TaskService extends AbstractService
         private readonly AttachmentRepository $attachments,
         private readonly ActivityLogRepository $activityLogs,
         private readonly NotificationRepository $notifications,
-        private readonly UserRepository $users,
         private readonly MailService $mail,
         private readonly TaskPolicy $policy,
         private readonly LoggerInterface $logger,
@@ -105,14 +103,14 @@ final class TaskService extends AbstractService
      *
      * @return list<array<string, mixed>>
      */
-    public function list(User $actor, int $boardId): array
+    public function list(User $actor, int $boardId, bool $includeOldDone = false): array
     {
         $board   = $this->requireBoard($boardId);
         $project = $this->requireProject($board->projectId);
 
         $this->policy->assertCanView($actor, $project, $this->projectRoleOf($project, $actor));
 
-        return $this->withExtras($this->tasks->forBoard($boardId));
+        return $this->withExtras($this->tasks->forBoard($boardId, $includeOldDone));
     }
 
     /**
@@ -204,30 +202,44 @@ final class TaskService extends AbstractService
             'title'            => trim((string) $data['title']),
             'description'      => $this->nullable($data['description'] ?? null),
             'type'             => (string) ($data['type'] ?? Task::TYPE_TASK),
-            'position'         => $this->tasks->nextPositionInStatus((int) $status['id']),
             'estimate_minutes' => $this->nullableInt($data['estimate_minutes'] ?? null),
             'due_date'         => $this->nullable($data['due_date'] ?? null),
         ];
 
-        $id = $this->tasks->createNext($project->id, $attributes);
+        // One unit: the row, its labels and its "created" activity entry
+        // either all exist or none do. Previously a label-sync failure left a
+        // label-less task behind while the client got a 500 - and retrying
+        // created a duplicate. The board lock keeps nextPositionInStatus()
+        // from handing two concurrent creates the same position.
+        $id = $this->tasks->atomically(function () use ($actor, $board, $project, $status, $attributes, $labelIds, $ip, $userAgent): int {
+            $this->boards->lockForUpdate($board->id);
 
-        if ($labelIds !== null) {
-            $this->taskLabels->sync($id, $labelIds, $actor->id);
-        }
+            $attributes['position'] = $this->tasks->nextPositionInStatus((int) $status['id']);
 
+            $id = $this->tasks->createNext($project->id, $attributes);
+
+            if ($labelIds !== null) {
+                $this->taskLabels->sync($id, $labelIds, $actor->id);
+            }
+
+            $this->activityLogs->log(
+                $actor->id,
+                $project->id,
+                'task',
+                $id,
+                'created',
+                sprintf('%s created %s', $this->displayName($actor), $this->requireTask($id)->taskKey),
+                null,
+                $ip,
+                $userAgent,
+            );
+
+            return $id;
+        });
+
+        // Notifications and email only once the task is committed - never
+        // for a task that ended up rolled back.
         $created = $this->requireTask($id);
-
-        $this->activityLogs->log(
-            $actor->id,
-            $project->id,
-            'task',
-            $id,
-            'created',
-            sprintf('%s created %s', $this->displayName($actor), $created->taskKey),
-            null,
-            $ip,
-            $userAgent,
-        );
 
         if ($created->assignee !== null && (int) $created->assignee['id'] !== $actor->id) {
             $this->notifications->create(
@@ -293,11 +305,14 @@ final class TaskService extends AbstractService
                 : $task->dueDate,
         ];
 
-        $this->tasks->update($task->id, $attributes);
+        // Fields and labels change together or not at all.
+        $this->tasks->atomically(function () use ($task, $attributes, $labelIds, $actor): void {
+            $this->tasks->update($task->id, $attributes);
 
-        if ($labelIds !== null) {
-            $this->taskLabels->sync($task->id, $labelIds, $actor->id);
-        }
+            if ($labelIds !== null) {
+                $this->taskLabels->sync($task->id, $labelIds, $actor->id);
+            }
+        });
 
         $updated = $this->requireTask($task->id);
 
@@ -476,37 +491,41 @@ final class TaskService extends AbstractService
     }
 
     /**
-     * Emails out a status change (see move()): the assignee always hears
-     * about it, every admin always hears about it, and a project manager is
-     * additionally notified when the move was made by an employee or an
-     * admin (not needed when a manager made it - admins already cover that
-     * case via the unconditional admin notify) -
+     * Notifies a status change (see move()) to the people connected to THIS
+     * task and project - no longer to every admin in the system, which sent
+     * each admin a notification and an email for every card moved anywhere:
      *
-     *   Employee moved it        -> assignee + every admin + the project's manager(s)
-     *   Project manager moved it -> assignee + every admin
-     *   Admin moved it           -> assignee + every admin + the project's manager(s)
+     *   - the task's assignee and reporter, and
+     *   - the project's managers, unless a project manager made the move
+     *     (managers moving cards don't need to tell each other).
      *
-     * The actor is never mailed about their own action, and each person is
-     * mailed at most once even if they qualify under more than one rule
-     * (e.g. an admin who is also the assignee).
+     * An admin still hears about moves in projects where they are a project
+     * manager, or on tasks they reported or are assigned.
+     *
+     * When the move completes the task, the assignee and reporter are left
+     * out here: they get the more specific "task completed" notification
+     * instead (see move()), rather than two for one drag.
+     *
+     * The actor is never notified about their own action, and each person
+     * at most once even if they qualify more than one way.
      */
-    private function notifyStatusChange(User $actor, Project $project, Task $task, string $fromStatusName, string $toStatusName): void
-    {
+    private function notifyStatusChange(
+        User $actor,
+        Project $project,
+        Task $task,
+        string $fromStatusName,
+        string $toStatusName,
+        bool $completesTask,
+    ): void {
         $recipients = [];
 
-        if ($task->assignee !== null && (int) $task->assignee['id'] !== $actor->id) {
-            $recipients[$task->assignee['id']] = $task->assignee;
-        }
-
-        foreach ($this->users->activeAdmins() as $admin) {
-            if ((int) $admin['id'] !== $actor->id) {
-                $recipients[$admin['id']] = $admin;
+        if (!$completesTask) {
+            foreach ($this->watcherRecipients($task, $actor) as $person) {
+                $recipients[$person['id']] = $person;
             }
         }
 
-        $actorRole = $this->actorRoleFor($actor, $project);
-
-        if ($actorRole === Role::EMPLOYEE || $actorRole === Role::ADMIN) {
+        if ($this->actorRoleFor($actor, $project) !== Role::MANAGER) {
             foreach ($this->projectMembers->managers($project->id) as $manager) {
                 if ((int) $manager['id'] !== $actor->id) {
                     $recipients[$manager['id']] = $manager;
@@ -568,14 +587,22 @@ final class TaskService extends AbstractService
 
         $targetStatus   = $this->requireBoardStatus($task->boardId, (int) $data['board_status_id']);
         $targetIndex    = max(0, (int) $data['position']);
-        $sourceStatusId = $task->boardStatusId;
         $targetStatusId = (int) $targetStatus['id'];
 
-        $sourceStatus = $sourceStatusId === $targetStatusId
-            ? $targetStatus
-            : $this->requireBoardStatus($task->boardId, $sourceStatusId);
+        // The whole read-modify-write runs under the board lock (see
+        // BoardRepository::lockForUpdate): concurrent moves on this board
+        // queue up instead of each reordering from a stale snapshot. The
+        // card's SOURCE column is re-read under that lock too - someone else
+        // may have moved it since $task was loaded above.
+        $sourceStatus = $this->tasks->atomically(function () use ($actor, $project, $task, $targetStatus, $targetStatusId, $targetIndex, $ip, $userAgent): array {
+            $this->boards->lockForUpdate($task->boardId);
 
-        $this->tasks->atomically(function () use ($task, $targetStatusId, $targetIndex, $sourceStatusId): void {
+            $current        = $this->requireTask($task->id);
+            $sourceStatusId = $current->boardStatusId;
+            $sourceStatus   = $sourceStatusId === $targetStatusId
+                ? $targetStatus
+                : $this->requireBoardStatus($task->boardId, $sourceStatusId);
+
             $destinationIds = $this->tasks->idsInStatus($targetStatusId, $task->id);
             $index          = min($targetIndex, count($destinationIds));
             array_splice($destinationIds, $index, 0, [$task->id]);
@@ -585,40 +612,52 @@ final class TaskService extends AbstractService
                 $sourceIds = $this->tasks->idsInStatus($sourceStatusId, $task->id);
                 $this->tasks->reorder($sourceStatusId, $sourceIds);
             }
+
+            if (!$sourceStatus['is_final'] && $targetStatus['is_final']) {
+                $this->tasks->stampCompletion($task->id, true);
+            } elseif ($sourceStatus['is_final'] && !$targetStatus['is_final']) {
+                $this->tasks->stampCompletion($task->id, false);
+            }
+
+            // A same-column reorder is not a status change - only log when the
+            // card actually crossed into a different column.
+            if ($sourceStatusId !== $targetStatusId) {
+                $this->activityLogs->log(
+                    $actor->id,
+                    $project->id,
+                    'task',
+                    $task->id,
+                    'status_changed',
+                    sprintf(
+                        '%s moved %s from %s to %s',
+                        $this->displayName($actor),
+                        $task->taskKey,
+                        $sourceStatus['name'],
+                        $targetStatus['name'],
+                    ),
+                    ['before' => ['status' => $sourceStatus['name']], 'after' => ['status' => $targetStatus['name']]],
+                    $ip,
+                    $userAgent,
+                );
+            }
+
+            return $sourceStatus;
         });
 
-        if (!$sourceStatus['is_final'] && $targetStatus['is_final']) {
-            $this->tasks->stampCompletion($task->id, true);
-        } elseif ($sourceStatus['is_final'] && !$targetStatus['is_final']) {
-            $this->tasks->stampCompletion($task->id, false);
-        }
+        $sourceStatusId = (int) $sourceStatus['id'];
 
-        // A same-column reorder is not a status change - only log when the
-        // card actually crossed into a different column.
-        if ($sourceStatusId !== $targetStatusId) {
-            $this->activityLogs->log(
-                $actor->id,
-                $project->id,
-                'task',
-                $task->id,
-                'status_changed',
-                sprintf(
-                    '%s moved %s from %s to %s',
-                    $this->displayName($actor),
-                    $task->taskKey,
-                    $sourceStatus['name'],
-                    $targetStatus['name'],
-                ),
-                ['before' => ['status' => $sourceStatus['name']], 'after' => ['status' => $targetStatus['name']]],
-                $ip,
-                $userAgent,
-            );
-        }
-
+        // Notifications/email only after the move has committed.
         $updated = $this->requireTask($task->id);
 
         if ($sourceStatusId !== $targetStatusId) {
-            $this->notifyStatusChange($actor, $project, $updated, $sourceStatus['name'], $targetStatus['name']);
+            $this->notifyStatusChange(
+                $actor,
+                $project,
+                $updated,
+                $sourceStatus['name'],
+                $targetStatus['name'],
+                !$sourceStatus['is_final'] && $targetStatus['is_final'],
+            );
         }
 
         if (!$sourceStatus['is_final'] && $targetStatus['is_final']) {
@@ -766,30 +805,42 @@ final class TaskService extends AbstractService
             throw new \RuntimeException("Could not finalise uploaded file: {$finalPath}");
         }
 
-        $id = $this->attachments->create([
-            'uuid'            => $uuid,
-            'task_id'         => $task->id,
-            'uploaded_by'     => $actor->id,
-            'original_name'   => $originalName,
-            'stored_name'     => $storedName,
-            'storage_path'    => $relativePath,
-            'mime_type'       => $mimeType,
-            'extension'       => $extension,
-            'size_bytes'      => $size,
-            'checksum_sha256' => hash_file('sha256', $finalPath) ?: null,
-        ]);
+        // The file is already on disk; if recording it fails, remove it again
+        // rather than leave an orphan no row points to (and no cleanup finds).
+        try {
+            $id = $this->tasks->atomically(function () use ($uuid, $task, $actor, $originalName, $storedName, $relativePath, $mimeType, $extension, $size, $finalPath, $project, $ip, $userAgent): int {
+                $id = $this->attachments->create([
+                    'uuid'            => $uuid,
+                    'task_id'         => $task->id,
+                    'uploaded_by'     => $actor->id,
+                    'original_name'   => $originalName,
+                    'stored_name'     => $storedName,
+                    'storage_path'    => $relativePath,
+                    'mime_type'       => $mimeType,
+                    'extension'       => $extension,
+                    'size_bytes'      => $size,
+                    'checksum_sha256' => hash_file('sha256', $finalPath) ?: null,
+                ]);
 
-        $this->activityLogs->log(
-            $actor->id,
-            $project->id,
-            'task',
-            $task->id,
-            'attachment_added',
-            sprintf('%s attached %s to %s', $this->displayName($actor), $originalName, $task->taskKey),
-            null,
-            $ip,
-            $userAgent,
-        );
+                $this->activityLogs->log(
+                    $actor->id,
+                    $project->id,
+                    'task',
+                    $task->id,
+                    'attachment_added',
+                    sprintf('%s attached %s to %s', $this->displayName($actor), $originalName, $task->taskKey),
+                    null,
+                    $ip,
+                    $userAgent,
+                );
+
+                return $id;
+            });
+        } catch (\Throwable $e) {
+            @unlink($finalPath);
+
+            throw $e;
+        }
 
         $this->logger->info('Attachment uploaded', [
             'actor_id' => $actor->id,
@@ -886,7 +937,7 @@ final class TaskService extends AbstractService
     }
 
     /**
-     * @return array{path: string, name: string, mime: string}
+     * @return array{path: string, name: string, mime: string, size: int}
      */
     public function attachmentForDownload(User $actor, int $attachmentId): array
     {
@@ -896,10 +947,24 @@ final class TaskService extends AbstractService
 
         $this->policy->assertCanView($actor, $project, $this->projectRoleOf($project, $actor));
 
+        $path = base_path($attachment->storagePath);
+
+        // The row exists but the bytes don't (deleted by hand, lost in a
+        // server move, ...): a clear 404 instead of a 200 with an empty body.
+        if (!is_file($path)) {
+            $this->logger->error('Attachment file missing from storage', [
+                'attachment_id' => $attachment->id,
+                'path'          => $attachment->storagePath,
+            ]);
+
+            throw new NotFoundException('That file is no longer available.');
+        }
+
         return [
-            'path' => base_path($attachment->storagePath),
+            'path' => $path,
             'name' => $attachment->originalName,
             'mime' => $attachment->mimeType,
+            'size' => (int) filesize($path),
         ];
     }
 

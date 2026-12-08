@@ -81,6 +81,7 @@ return [
             $security['login_max_attempts_per_account'],
             $security['login_max_attempts_per_ip'],
             $security['throttle_window'],
+            $security['login_max_attempts_per_account_global'],
         );
     },
 

@@ -38,7 +38,11 @@ final class TaskController extends AbstractController
     /** GET /api/v1/boards/{id}/tasks — every open card of one board, unpaginated (the Kanban board's data source). */
     public function index(Request $request, Response $response, array $args): Response
     {
-        $tasks = $this->tasks->list(AuthMiddleware::user($request), (int) $args['id']);
+        // ?include_old_done=1 also returns cards completed more than
+        // TaskRepository::BOARD_DONE_VISIBLE_DAYS ago (hidden by default).
+        $includeOldDone = filter_var($request->getQueryParams()['include_old_done'] ?? false, FILTER_VALIDATE_BOOL);
+
+        $tasks = $this->tasks->list(AuthMiddleware::user($request), (int) $args['id'], $includeOldDone);
 
         return $this->ok($response, ['tasks' => $tasks], 'Tasks retrieved.');
     }
@@ -124,8 +128,7 @@ final class TaskController extends AbstractController
     {
         $files = $request->getUploadedFiles();
         $file  = $files['file'] ?? null;
-        // print_r($request->getParsedBody());
-        // die;
+
         if ($file === null) {
             return $this->failure($response, 'The given data was invalid.', [
                 ['field' => 'file', 'message' => 'A file is required.'],

@@ -8,6 +8,7 @@ use App\Middleware\AuthMiddleware;
 use App\Services\TaskService;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
+use Slim\Psr7\Stream;
 
 /**
  * Downloading and deleting a single attachment, addressed directly by its
@@ -25,12 +26,19 @@ final class AttachmentController extends AbstractController
     {
         $file = $this->tasks->attachmentForDownload(AuthMiddleware::user($request), (int) $args['id']);
 
-        $response->getBody()->write((string) file_get_contents($file['path']));
+        // Streamed straight from disk rather than read into a string first:
+        // a 20MB attachment used to cost 20MB+ of PHP memory per download.
+        $handle = fopen($file['path'], 'rb');
+
+        if ($handle === false) {
+            throw new \RuntimeException("Could not open attachment file: {$file['path']}");
+        }
 
         return $response
+            ->withBody(new Stream($handle))
             ->withHeader('Content-Type', $file['mime'])
             ->withHeader('Content-Disposition', self::contentDisposition($file['name']))
-            ->withHeader('Content-Length', (string) filesize($file['path']))
+            ->withHeader('Content-Length', (string) $file['size'])
             // The mime type served here is fileinfo-detected server-side
             // (see TaskService::detectAttachmentMimeType), not client-
             // supplied, but nosniff still stops a browser from second-

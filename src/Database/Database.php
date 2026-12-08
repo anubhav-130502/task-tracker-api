@@ -18,11 +18,78 @@ final class Database
 {
     private ?PDO $connection = null;
 
+    private int $transactionDepth = 0;
+
     /**
      * @param array<string, mixed> $config
      */
     public function __construct(private readonly array $config)
     {
+    }
+
+    /**
+     * Run $callback inside a transaction, committing on success and rolling
+     * back on any throwable.
+     *
+     * Nestable: every repository shares this one connection, so a service can
+     * wrap several repository calls in one transaction even when some of those
+     * calls open their own (TaskRepository::createNext, TaskLabelRepository::
+     * sync, ...). Only the outermost level really BEGINs/COMMITs; inner levels
+     * become SAVEPOINTs, so an inner failure that the caller catches rolls back
+     * just that inner piece, and an uncaught one unwinds the whole thing.
+     * Calling PDO::beginTransaction() twice instead throws "There is already
+     * an active transaction".
+     *
+     * @template T
+     *
+     * @param callable(PDO): T $callback
+     *
+     * @return T
+     */
+    public function transaction(callable $callback): mixed
+    {
+        $pdo   = $this->connection();
+        $depth = $this->transactionDepth;
+
+        if ($depth === 0) {
+            $pdo->beginTransaction();
+        } else {
+            $pdo->exec("SAVEPOINT tt_sp{$depth}");
+        }
+
+        $this->transactionDepth++;
+
+        try {
+            $result = $callback($pdo);
+        } catch (\Throwable $e) {
+            $this->transactionDepth = $depth;
+
+            if ($depth === 0) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            } elseif ($pdo->inTransaction()) {
+                $pdo->exec("ROLLBACK TO SAVEPOINT tt_sp{$depth}");
+            }
+
+            throw $e;
+        }
+
+        $this->transactionDepth = $depth;
+
+        if ($depth === 0) {
+            $pdo->commit();
+        } else {
+            $pdo->exec("RELEASE SAVEPOINT tt_sp{$depth}");
+        }
+
+        return $result;
+    }
+
+    /** How many transaction() calls are currently open on this connection. */
+    public function transactionLevel(): int
+    {
+        return $this->transactionDepth;
     }
 
     public function connection(): PDO

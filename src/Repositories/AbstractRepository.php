@@ -7,7 +7,6 @@ namespace App\Repositories;
 use App\Database\Database;
 use PDO;
 use PDOStatement;
-use Throwable;
 
 /**
  * Shared persistence plumbing.
@@ -100,6 +99,7 @@ abstract class AbstractRepository
 
     /**
      * Run a unit of work inside a transaction, rolling back on any throwable.
+     * Safe to nest - see Database::transaction().
      *
      * @template T
      *
@@ -109,20 +109,6 @@ abstract class AbstractRepository
      */
     protected function transaction(callable $callback): mixed
     {
-        $pdo = $this->pdo();
-        $pdo->beginTransaction();
-
-        try {
-            $result = $callback($pdo);
-            $pdo->commit();
-
-            return $result;
-        } catch (Throwable $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-
-            throw $e;
-        }
+        return $this->database->transaction($callback);
     }
 }

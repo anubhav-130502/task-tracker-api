@@ -140,6 +140,90 @@ final class TaskLifecycleTest extends DatabaseTestCase
         self::assertTrue($dashboard['success']);
     }
 
+    // ------------------------------------------------- moving keeps columns consistent
+
+    /** @return list<int> task ids of one column, in board order */
+    private function columnOrder(int $statusId): array
+    {
+        $statement = $this->pdo()->prepare(
+            'SELECT id FROM tasks WHERE board_status_id = :s AND deleted_at IS NULL ORDER BY position, id'
+        );
+        $statement->execute(['s' => $statusId]);
+
+        return array_map('intval', $statement->fetchAll(\PDO::FETCH_COLUMN));
+    }
+
+    /** @return list<int> */
+    private function positions(int $statusId): array
+    {
+        $statement = $this->pdo()->prepare(
+            'SELECT position FROM tasks WHERE board_status_id = :s AND deleted_at IS NULL ORDER BY position'
+        );
+        $statement->execute(['s' => $statusId]);
+
+        return array_map('intval', $statement->fetchAll(\PDO::FETCH_COLUMN));
+    }
+
+    public function testMovesKeepBothColumnsGapFreeAndStampCompletion(): void
+    {
+        [$headers, $ownerId] = $this->actor('manager', 'owner@example.test');
+        $project             = $this->createProject($ownerId);
+        $board               = $this->createBoard($project);
+
+        $todo = (int) $this->column("SELECT id FROM board_statuses WHERE board_id = :b AND slug = 'todo'", ['b' => $board]);
+        $done = (int) $this->column("SELECT id FROM board_statuses WHERE board_id = :b AND slug = 'done'", ['b' => $board]);
+
+        $a = $this->createTask($headers, $board);
+        $b = $this->createTask($headers, $board);
+        $c = $this->createTask($headers, $board);
+        self::assertSame([$a, $b, $c], $this->columnOrder($todo));
+
+        // Reorder within the column: c to the top.
+        $move = $this->request('PATCH', "/api/v1/tasks/{$c}/move", ['board_status_id' => $todo, 'position' => 0], $headers);
+        self::assertSame(200, $move->getStatusCode(), (string) $move->getBody());
+        self::assertSame([$c, $a, $b], $this->columnOrder($todo));
+        self::assertSame([0, 1, 2], $this->positions($todo));
+
+        // Across columns: a to Done.
+        $move = $this->request('PATCH', "/api/v1/tasks/{$a}/move", ['board_status_id' => $done, 'position' => 0], $headers);
+        self::assertSame(200, $move->getStatusCode(), (string) $move->getBody());
+        self::assertSame([$c, $b], $this->columnOrder($todo));
+        self::assertSame([0, 1], $this->positions($todo));
+        self::assertSame([$a], $this->columnOrder($done));
+        self::assertNotNull($this->column('SELECT completed_at FROM tasks WHERE id = :id', ['id' => $a]));
+
+        // And back out of Done clears completion.
+        $this->request('PATCH', "/api/v1/tasks/{$a}/move", ['board_status_id' => $todo, 'position' => 5], $headers);
+        self::assertSame([$c, $b, $a], $this->columnOrder($todo));
+        self::assertNull($this->column('SELECT completed_at FROM tasks WHERE id = :id', ['id' => $a]));
+    }
+
+    public function testAFailedCreateLeavesNothingBehind(): void
+    {
+        [$headers, $ownerId] = $this->actor('manager', 'owner@example.test');
+        $project             = $this->createProject($ownerId);
+        $board               = $this->createBoard($project);
+
+        // Force the label sync - which now runs INSIDE the create transaction -
+        // to fail at the database level, after the task row is inserted.
+        $this->pdo()->exec('RENAME TABLE task_labels TO task_labels_off');
+
+        try {
+            $this->pdo()->prepare("INSERT INTO labels (project_id, name, slug, color) VALUES (:p, 'bug', 'bug', '#000000')")
+                ->execute(['p' => $project]);
+            $labelId = (int) $this->pdo()->lastInsertId();
+
+            $response = $this->request('POST', "/api/v1/boards/{$board}/tasks", ['title' => 'Half made', 'label_ids' => [$labelId]], $headers);
+            self::assertSame(500, $response->getStatusCode());
+        } finally {
+            $this->pdo()->exec('RENAME TABLE task_labels_off TO task_labels');
+        }
+
+        self::assertSame(0, (int) $this->column('SELECT COUNT(*) FROM tasks', []));
+        self::assertSame(0, (int) $this->column('SELECT task_sequence FROM projects WHERE id = :id', ['id' => $project]));
+        self::assertSame(0, (int) $this->column("SELECT COUNT(*) FROM activity_logs WHERE action = 'created'", []));
+    }
+
     // ------------------------------------------------- archived projects are read-only
 
     public function testArchivedProjectsAreReadOnly(): void

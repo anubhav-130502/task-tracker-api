@@ -25,14 +25,15 @@ final class DashboardRepository extends AbstractRepository
      *
      * @return array{assigned: int, overdue: int, completed: int}
      */
-    public function myTaskCounts(int $userId, ?int $projectId = null, ?int $priorityId = null): array
+    public function myTaskCounts(int $userId, string $today, ?int $projectId = null, ?int $priorityId = null): array
     {
         [$filterSql, $bindings] = $this->taskFilters($projectId, $priorityId);
+        $bindings['today']      = $today;
 
         $row = $this->fetchOne(
             "SELECT
                 SUM(CASE WHEN bs.category <> 'done' THEN 1 ELSE 0 END) AS assigned,
-                SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < CURDATE() THEN 1 ELSE 0 END) AS overdue,
+                SUM(CASE WHEN bs.category <> 'done' AND t.due_date IS NOT NULL AND t.due_date < :today THEN 1 ELSE 0 END) AS overdue,
                 SUM(CASE WHEN t.completed_at IS NOT NULL THEN 1 ELSE 0 END) AS completed
              FROM tasks t
              INNER JOIN board_statuses bs ON bs.id = t.board_status_id
@@ -144,17 +145,23 @@ final class DashboardRepository extends AbstractRepository
      *
      * @return list<array{date: string, count: int}>
      */
-    public function completedByDay(int $userId, int $days, ?int $projectId = null, ?int $priorityId = null): array
+    public function completedByDay(int $userId, int $days, string $today, string $utcOffset, ?int $projectId = null, ?int $priorityId = null): array
     {
         [$filterSql, $bindings] = $this->taskFilters($projectId, $priorityId);
 
+        // completed_at is stored in UTC; bucket by the USER's calendar day.
+        // One placeholder per use: native prepares reject a repeated name.
+        $bindings['offset_a'] = $utcOffset;
+        $bindings['offset_b'] = $utcOffset;
+        $bindings['today']    = $today;
+
         $rows = $this->fetchAll(
             sprintf(
-                "SELECT DATE(t.completed_at) AS date, COUNT(*) AS count
+                "SELECT DATE(CONVERT_TZ(t.completed_at, '+00:00', :offset_a)) AS date, COUNT(*) AS count
                  FROM tasks t
                  WHERE t.assignee_id = :user AND t.completed_at IS NOT NULL
-                   AND t.completed_at >= DATE_SUB(CURDATE(), INTERVAL %d DAY)%s
-                 GROUP BY DATE(t.completed_at)
+                   AND CONVERT_TZ(t.completed_at, '+00:00', :offset_b) >= DATE_SUB(:today, INTERVAL %d DAY)%s
+                 GROUP BY date
                  ORDER BY date ASC",
                 $days,
                 $filterSql,

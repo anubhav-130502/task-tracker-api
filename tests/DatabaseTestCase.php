@@ -129,7 +129,7 @@ abstract class DatabaseTestCase extends TestCase
 
         foreach (
             [
-                'refresh_tokens', 'password_resets', 'notifications', 'activity_logs', 'mail_queue',
+                'refresh_tokens', 'password_resets', 'notifications', 'activity_logs', 'mail_queue', 'rate_limits',
                 'attachments', 'comments', 'task_labels', 'tasks', 'labels',
                 'board_members', 'board_statuses', 'boards', 'project_members', 'projects', 'users',
             ] as $table

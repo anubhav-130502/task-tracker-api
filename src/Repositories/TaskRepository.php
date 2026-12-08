@@ -15,6 +15,9 @@ use App\Models\Task;
  */
 final class TaskRepository extends AbstractRepository
 {
+    /** How long a completed card stays visible on its board (see forBoard). */
+    public const BOARD_DONE_VISIBLE_DAYS = 14;
+
     private const SELECT = "
         SELECT t.id, t.uuid, t.project_id, t.board_id, t.board_status_id, t.priority_id,
                t.parent_task_id, t.reporter_id, t.assignee_id, t.task_number, t.title,
@@ -44,10 +47,19 @@ final class TaskRepository extends AbstractRepository
      *
      * @return list<Task>
      */
-    public function forBoard(int $boardId): array
+    public function forBoard(int $boardId, bool $includeOldDone = false): array
     {
+        // Cards finished more than BOARD_DONE_VISIBLE_DAYS ago drop off the
+        // board (they stay in the task list, search and reports), so a
+        // long-lived board's Done column doesn't grow forever and every
+        // board load doesn't ship the project's entire history.
+        $hideOldDone = $includeOldDone ? '' : sprintf(
+            ' AND NOT (bs.is_final = 1 AND t.completed_at IS NOT NULL AND t.completed_at < NOW() - INTERVAL %d DAY)',
+            self::BOARD_DONE_VISIBLE_DAYS,
+        );
+
         $rows = $this->fetchAll(
-            self::SELECT . ' WHERE t.board_id = :board AND t.deleted_at IS NULL
+            self::SELECT . ' WHERE t.board_id = :board AND t.deleted_at IS NULL' . $hideOldDone . '
                              ORDER BY t.board_status_id ASC, t.position ASC, t.id ASC',
             ['board' => $boardId],
         );
@@ -260,7 +272,17 @@ final class TaskRepository extends AbstractRepository
             $bindings['excluding'] = $excludingTaskId;
         }
 
-        $rows = $this->fetchAll($sql . ' ORDER BY position ASC, id ASC', $bindings);
+        // Cards hidden from the board (completed long ago - see forBoard) sort
+        // LAST. The client's drop index counts only the cards it can see, so
+        // keeping the hidden ones after them makes "index N" mean the same
+        // thing on both sides.
+        $rows = $this->fetchAll(
+            $sql . sprintf(
+                ' ORDER BY (completed_at IS NOT NULL AND completed_at < NOW() - INTERVAL %d DAY) ASC, position ASC, id ASC',
+                self::BOARD_DONE_VISIBLE_DAYS,
+            ),
+            $bindings,
+        );
 
         return array_map(static fn (array $row): int => (int) $row['id'], $rows);
     }

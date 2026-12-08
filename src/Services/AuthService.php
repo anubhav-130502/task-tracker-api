@@ -39,6 +39,7 @@ final class AuthService extends AbstractService
         private readonly int $loginMaxAttemptsPerAccount,
         private readonly int $loginMaxAttemptsPerIp,
         private readonly int $loginThrottleWindow,
+        private readonly int $loginMaxAttemptsPerAccountGlobal = 50,
     ) {
     }
 
@@ -66,13 +67,23 @@ final class AuthService extends AbstractService
      */
     public function login(string $email, string $password, ?string $userAgent, ?string $ip): array
     {
-        $accountKey = 'login:account:' . strtolower($email);
-        $ipKey      = $ip === null ? null : 'login:ip:' . $ip;
+        $buckets = $this->loginBuckets($email, $ip);
 
-        // Checked (and incremented) before the password is even looked at, so a
-        // locked-out caller can't keep spending bcrypt cycles probing further.
-        $tooMany = $this->rateLimiter->tooManyAttempts($accountKey, $this->loginMaxAttemptsPerAccount, $this->loginThrottleWindow)
-            || ($ipKey !== null && $this->rateLimiter->tooManyAttempts($ipKey, $this->loginMaxAttemptsPerIp, $this->loginThrottleWindow));
+        // Checked before the password is even looked at, so a locked-out
+        // caller can't keep spending bcrypt cycles probing further. Checking
+        // does not count as an attempt - only FAILURES are recorded (below):
+        //
+        //   account+IP  - guessing one account from one machine. Blocks only
+        //                 that machine, so an attacker can no longer lock the
+        //                 real user out of their own account from elsewhere.
+        //   IP          - one machine trying many accounts.
+        //   account     - a distributed attack on one account; a much higher
+        //                 ceiling, so locking someone out takes many failures
+        //                 from many IPs rather than five from anywhere.
+        $window  = $this->loginThrottleWindow;
+        $tooMany = $this->rateLimiter->isLimited($buckets['account_ip'], $this->loginMaxAttemptsPerAccount, $window)
+            || $this->rateLimiter->isLimited($buckets['account'], $this->loginMaxAttemptsPerAccountGlobal, $window)
+            || ($buckets['ip'] !== null && $this->rateLimiter->isLimited($buckets['ip'], $this->loginMaxAttemptsPerIp, $window));
 
         if ($tooMany) {
             $this->logger->warning('Login throttled', ['email' => $email, 'ip' => $ip]);
@@ -86,12 +97,14 @@ final class AuthService extends AbstractService
             // Burn equivalent CPU so "unknown account" and "wrong password"
             // take the same time and cannot be told apart.
             $this->passwords->verifyDummy($password);
+            $this->recordFailedLogin($buckets);
 
             throw new UnauthorizedException('The email address or password is incorrect.');
         }
 
         if (!$this->passwords->verify($password, $user->passwordHash())) {
             $this->logger->notice('Failed login attempt', ['email' => $email, 'ip' => $ip]);
+            $this->recordFailedLogin($buckets);
 
             throw new UnauthorizedException('The email address or password is incorrect.');
         }
@@ -105,11 +118,12 @@ final class AuthService extends AbstractService
 
         $this->users->touchLastLogin($user->id);
 
-        // A successful login proves the caller isn't the attacker being throttled.
-        $this->rateLimiter->clear($accountKey);
-        if ($ipKey !== null) {
-            $this->rateLimiter->clear($ipKey);
-        }
+        // A correct password resets THIS account's counters only. The IP
+        // bucket is deliberately left alone: clearing it let an attacker reset
+        // their own IP limit just by signing in to an account of their own
+        // between guesses at other people's.
+        $this->rateLimiter->clear($buckets['account_ip']);
+        $this->rateLimiter->clear($buckets['account']);
 
         $this->logger->info('User logged in', ['user_id' => $user->id, 'ip' => $ip]);
 
@@ -317,6 +331,35 @@ final class AuthService extends AbstractService
 
         if (!$user->isActive()) {
             throw new ForbiddenException('This account is not active.');
+        }
+    }
+
+    /**
+     * The three rate-limit buckets one login attempt belongs to.
+     *
+     * @return array{account_ip: string, account: string, ip: ?string}
+     */
+    private function loginBuckets(string $email, ?string $ip): array
+    {
+        $account = strtolower(trim($email));
+
+        // Hashed: rate_limits.bucket_key is VARCHAR(191) and an email alone
+        // may be 255 chars (an over-long key would make login itself 500 in
+        // strict mode) - and it keeps raw addresses out of that table.
+        return [
+            'account_ip' => 'login:account-ip:' . hash('sha256', $account . '|' . ($ip ?? 'unknown')),
+            'account'    => 'login:account:' . hash('sha256', $account),
+            'ip'         => $ip === null ? null : 'login:ip:' . $ip,
+        ];
+    }
+
+    /** @param array{account_ip: string, account: string, ip: ?string} $buckets */
+    private function recordFailedLogin(array $buckets): void
+    {
+        foreach ($buckets as $key) {
+            if ($key !== null) {
+                $this->rateLimiter->hit($key, $this->loginThrottleWindow);
+            }
         }
     }
 

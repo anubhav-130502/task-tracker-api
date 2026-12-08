@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Helpers\UserClock;
 use App\Models\User;
 use App\Repositories\DashboardRepository;
 
@@ -38,7 +39,10 @@ final class DashboardService extends AbstractService
         $scope = $this->projectPolicy->visibilityScope($actor);
         $days  = in_array($days, self::ALLOWED_TREND_DAYS, true) ? $days : self::DEFAULT_TREND_DAYS;
 
-        $counts = $this->dashboard->myTaskCounts($actor->id, $projectId, $priorityId);
+        // "Overdue" and the trend's day buckets follow the USER's calendar,
+        // not the server's UTC one (see UserClock).
+        $today  = UserClock::today($actor);
+        $counts = $this->dashboard->myTaskCounts($actor->id, $today, $projectId, $priorityId);
 
         return [
             'counts' => $counts + ['projects' => $this->dashboard->projectsCount($scope)],
@@ -46,8 +50,9 @@ final class DashboardService extends AbstractService
                 'tasks_by_status'  => $this->dashboard->tasksByStatus($actor->id, $projectId, $priorityId),
                 'tasks_by_project' => $this->dashboard->tasksByProject($actor->id, $projectId, $priorityId),
                 'completed_trend'  => $this->fillTrend(
-                    $this->dashboard->completedByDay($actor->id, $days - 1, $projectId, $priorityId),
+                    $this->dashboard->completedByDay($actor->id, $days - 1, $today, UserClock::utcOffset($actor), $projectId, $priorityId),
                     $days,
+                    $today,
                 ),
             ],
             'recent_activity' => $this->dashboard->recentActivity($scope, self::ACTIVITY_LIMIT, $projectId),
@@ -60,10 +65,11 @@ final class DashboardService extends AbstractService
      * (oldest first) so the line chart never has to special-case gaps.
      *
      * @param list<array{date: string, count: int}> $rows
+     * @param string                                $today The user's local date (Y-m-d) - the last day shown.
      *
      * @return list<array{date: string, count: int}>
      */
-    private function fillTrend(array $rows, int $days): array
+    private function fillTrend(array $rows, int $days, string $today): array
     {
         $byDate = [];
 
@@ -72,9 +78,10 @@ final class DashboardService extends AbstractService
         }
 
         $result = [];
+        $end    = new \DateTimeImmutable($today);
 
         for ($i = $days - 1; $i >= 0; $i--) {
-            $date     = date('Y-m-d', strtotime("-{$i} days"));
+            $date     = $end->modify("-{$i} days")->format('Y-m-d');
             $result[] = ['date' => $date, 'count' => $byDate[$date] ?? 0];
         }
 

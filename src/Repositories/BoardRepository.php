@@ -110,6 +110,25 @@ final class BoardRepository extends AbstractRepository
         );
     }
 
+    /**
+     * Take an exclusive row lock on a board until the surrounding transaction
+     * ends - the mutex that serialises every card move/create on one board.
+     *
+     * Ordering cards needs a consistent read-modify-write of whole columns
+     * (TaskRepository::idsInStatus then reorder): without this, two people
+     * dragging in the same column at once each read the old order and one
+     * silently overwrites the other, or positions collide. Locking the board
+     * row - rather than the task rows themselves - gives every writer the
+     * same single lock to queue on first, so they can never deadlock each
+     * other by locking task rows in different orders.
+     *
+     * Must be called inside a transaction (FOR UPDATE is a no-op otherwise).
+     */
+    public function lockForUpdate(int $id): void
+    {
+        $this->fetchColumn('SELECT id FROM boards WHERE id = :id FOR UPDATE', ['id' => $id]);
+    }
+
     public function softDelete(int $id, ?string $deletedAt = null): void
     {
         $this->execute(

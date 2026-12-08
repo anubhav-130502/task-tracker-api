@@ -38,9 +38,17 @@ abstract class TestCase extends PHPUnitTestCase
         return $this->app = $bootstrap();
     }
 
-    protected function request(string $method, string $path, ?array $body = null, array $headers = []): ResponseInterface
-    {
-        $request = (new ServerRequestFactory())->createServerRequest($method, 'http://localhost' . $path);
+    /**
+     * @param array<string, mixed> $serverParams e.g. ['REMOTE_ADDR' => '203.0.113.5'] to act from a given client IP.
+     */
+    protected function request(
+        string $method,
+        string $path,
+        ?array $body = null,
+        array $headers = [],
+        array $serverParams = [],
+    ): ResponseInterface {
+        $request = (new ServerRequestFactory())->createServerRequest($method, 'http://localhost' . $path, $serverParams);
 
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);

@@ -79,28 +79,27 @@ final class SearchRepository extends AbstractRepository
     {
         [$visWhere, $visBindings] = $this->visibilityClause('p', $visibleToUserId);
 
-        $base            = $visBindings;
-        $base['key_like'] = $this->likeTerm($term);
+        $text = $this->textCondition(
+            $term,
+            't.title, t.description',
+            "CONCAT_WS(' ', t.title, COALESCE(t.description, ''))",
+            'task',
+        );
 
-        $boolTerm = $this->booleanTerm($term);
-        $hasText  = $boolTerm !== '';
-
-        // A bare FULLTEXT match on an empty boolean expression (every word
-        // stripped by the sanitiser, e.g. a query of just "--") errors in
-        // MySQL, so an empty term skips MATCH entirely and falls back to the
-        // task-key comparison alone.
-        $matchClause = $hasText ? 'MATCH(t.title, t.description) AGAINST(:bool1 IN BOOLEAN MODE) OR ' : '';
-        $relevance   = $hasText ? 'MATCH(t.title, t.description) AGAINST(:bool2 IN BOOLEAN MODE)' : '0';
+        // No usable words at all (e.g. a query of just "--"): fall back to the
+        // task-key comparison alone - an empty MATCH expression errors.
+        $textClause = $text['sql'] !== null ? "{$text['sql']} OR " : '';
 
         $where = "t.deleted_at IS NULL {$visWhere}
-                  AND ({$matchClause}CONCAT(p.code, '-', t.task_number) LIKE :key_like)";
+                  AND ({$textClause}CONCAT(p.code, '-', t.task_number) LIKE :key_like)";
 
         // Native prepares (PDO::ATTR_EMULATE_PREPARES = false) reject a bound
         // array containing a key the query text never references — not just
         // a missing one — so each query below gets exactly the placeholders
         // it uses, not a shared superset.
-        $countBindings = $hasText ? $base + ['bool1' => $boolTerm] : $base;
-        $rowBindings   = $hasText ? $base + ['bool1' => $boolTerm, 'bool2' => $boolTerm] : $base;
+        $countBindings = $visBindings + ['key_like' => $this->likeTerm($term)] + $text['bindings'];
+        $relevance     = $text['boolean'] !== '' ? 'MATCH(t.title, t.description) AGAINST(:rel_bool IN BOOLEAN MODE)' : '0';
+        $rowBindings   = $text['boolean'] !== '' ? $countBindings + ['rel_bool' => $text['boolean']] : $countBindings;
 
         $total = (int) $this->fetchColumn(
             "SELECT COUNT(*) FROM tasks t INNER JOIN projects p ON p.id = t.project_id WHERE {$where}",
@@ -204,21 +203,22 @@ final class SearchRepository extends AbstractRepository
     {
         [$visWhere, $visBindings] = $this->visibilityClause('p', $visibleToUserId);
 
-        $boolTerm = $this->booleanTerm($term);
+        $text = $this->textCondition($term, 'c.body', 'c.body', 'comment');
 
-        // An empty sanitised term (see tasks() above) can never match — a
-        // comment search always requires actual text to look for.
-        if ($boolTerm === '') {
+        // No usable words (see tasks() above) can never match — a comment
+        // search always requires actual text to look for.
+        if ($text['sql'] === null) {
             return ['items' => [], 'total' => 0];
         }
 
         $where = "c.deleted_at IS NULL AND t.deleted_at IS NULL {$visWhere}
-                  AND MATCH(c.body) AGAINST(:bool1 IN BOOLEAN MODE)";
+                  AND {$text['sql']}";
 
         // See tasks(): native prepares reject bound keys the query text
-        // doesn't reference, so the COUNT query gets only :bool1.
-        $countBindings = $visBindings + ['bool1' => $boolTerm];
-        $rowBindings   = $visBindings + ['bool1' => $boolTerm, 'bool2' => $boolTerm];
+        // doesn't reference, so only the row query gets :rel_bool.
+        $countBindings = $visBindings + $text['bindings'];
+        $relevance     = $text['boolean'] !== '' ? 'MATCH(c.body) AGAINST(:rel_bool IN BOOLEAN MODE)' : '0';
+        $rowBindings   = $text['boolean'] !== '' ? $countBindings + ['rel_bool' => $text['boolean']] : $countBindings;
 
         $total = (int) $this->fetchColumn(
             "SELECT COUNT(*)
@@ -235,7 +235,7 @@ final class SearchRepository extends AbstractRepository
                         t.task_number, t.title AS task_title, t.board_id,
                         p.id AS project_id, p.code AS project_code, p.name AS project_name,
                         u.uuid AS author_uuid, u.first_name AS author_first_name, u.last_name AS author_last_name,
-                        MATCH(c.body) AGAINST(:bool2 IN BOOLEAN MODE) AS relevance
+                        (%s) AS relevance
                  FROM comments c
                  INNER JOIN tasks t ON t.id = c.task_id
                  INNER JOIN projects p ON p.id = t.project_id
@@ -243,6 +243,7 @@ final class SearchRepository extends AbstractRepository
                  WHERE %s
                  ORDER BY relevance DESC, c.created_at DESC
                  LIMIT %d OFFSET %d",
+                $relevance,
                 $where,
                 $perPage,
                 ($page - 1) * $perPage,
@@ -336,29 +337,79 @@ final class SearchRepository extends AbstractRepository
         ];
     }
 
+    /**
+     * InnoDB's built-in FULLTEXT stopword list (INFORMATION_SCHEMA.
+     * INNODB_FT_DEFAULT_STOPWORD). These words are never indexed, so a
+     * required "+the*" can never match anything.
+     */
+    private const FT_STOPWORDS = [
+        'a', 'about', 'an', 'are', 'as', 'at', 'be', 'by', 'com', 'de', 'en', 'for', 'from', 'how', 'i',
+        'in', 'is', 'it', 'la', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when',
+        'where', 'who', 'will', 'with', 'und', 'www',
+    ];
+
+    /** innodb_ft_min_token_size's default: shorter words are not indexed either. */
+    private const FT_MIN_WORD_LENGTH = 3;
+
+    /**
+     * The text-matching condition for a search term over $columns.
+     *
+     * Every word is required (AND - a multi-word search narrows, it doesn't
+     * broaden), each a prefix match so "complet" already finds "completed".
+     * FULLTEXT operators in the raw query (+-*"()~<>@) are stripped first so
+     * user input can never break the MATCH syntax or turn "narrow" into
+     * "broaden" (a bare `-word` would exclude it). Words FULLTEXT can find go into one
+     * MATCH ... AGAINST; words it never indexes - shorter than 3 characters
+     * ("QA", "UI", "v2") or stopwords ("to", "it") - are matched with LIKE
+     * instead. Previously those were sent to MATCH as required terms too,
+     * which can never be satisfied, so a search for "QA" or "to do" returned
+     * nothing at all.
+     *
+     * @param string $matchColumns The FULLTEXT index's columns, e.g. "t.title, t.description".
+     * @param string $likeExpr     What to LIKE short words against, e.g. "CONCAT_WS(' ', t.title, ...)".
+     * @param string $prefix       Placeholder prefix, unique per query.
+     *
+     * @return array{sql: ?string, bindings: array<string, string>, boolean: string}
+     *         sql is null when the term has no usable words at all.
+     */
+    private function textCondition(string $term, string $matchColumns, string $likeExpr, string $prefix): array
+    {
+        $clean = preg_replace('/[+\-<>()~*"@]+/', ' ', $term) ?? '';
+        $words = array_values(array_filter(preg_split('/\s+/', trim($clean)) ?: [], static fn (string $w): bool => $w !== ''));
+
+        $indexed  = [];
+        $parts    = [];
+        $bindings = [];
+
+        foreach ($words as $i => $word) {
+            if (mb_strlen($word) >= self::FT_MIN_WORD_LENGTH && !in_array(mb_strtolower($word), self::FT_STOPWORDS, true)) {
+                $indexed[] = '+' . $word . '*';
+
+                continue;
+            }
+
+            $key            = "{$prefix}_like{$i}";
+            $parts[]        = "{$likeExpr} LIKE :{$key}";
+            $bindings[$key] = '%' . addcslashes($word, '%_\\') . '%';
+        }
+
+        $boolean = implode(' ', $indexed);
+
+        if ($boolean !== '') {
+            array_unshift($parts, "MATCH({$matchColumns}) AGAINST(:{$prefix}_bool IN BOOLEAN MODE)");
+            $bindings["{$prefix}_bool"] = $boolean;
+        }
+
+        return [
+            'sql'      => $parts === [] ? null : '(' . implode(' AND ', $parts) . ')',
+            'bindings' => $bindings,
+            'boolean'  => $boolean,
+        ];
+    }
+
     private function likeTerm(string $term): string
     {
         return '%' . addcslashes(trim($term), '%_\\') . '%';
-    }
-
-    /**
-     * "auth bug" -> "+auth* +bug*" — every word required (AND, not OR — a
-     * multi-word search narrows, it doesn't broaden), each as a prefix match
-     * so "complet" already finds "completed" without waiting for a full word.
-     * FULLTEXT boolean-mode operators in the raw query (+-*"()~<>) are
-     * stripped first so user input can never break the MATCH...AGAINST syntax
-     * or turn "narrow" into "broaden" (a bare `-word` would exclude it).
-     */
-    private function booleanTerm(string $term): string
-    {
-        $clean = preg_replace('/[+\-<>()~*"@]+/', ' ', $term) ?? '';
-        $words = array_filter(preg_split('/\s+/', trim($clean)) ?: [], static fn (string $w): bool => $w !== '');
-
-        if ($words === []) {
-            return '';
-        }
-
-        return implode(' ', array_map(static fn (string $w): string => '+' . $w . '*', $words));
     }
 
     /**
