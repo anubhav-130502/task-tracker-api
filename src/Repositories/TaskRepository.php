@@ -23,6 +23,8 @@ final class TaskRepository extends AbstractRepository
                t.parent_task_id, t.reporter_id, t.assignee_id, t.task_number, t.title,
                t.description, t.type, t.position, t.estimate_minutes, t.spent_minutes,
                t.due_date, t.completed_at, t.resolution, t.created_at, t.updated_at,
+               t.story_points, t.epic_id, t.sprint_id,
+               ep.task_number AS epic_number, ep.title AS epic_title,
                p.code AS project_code,
                pr.name AS priority_name, pr.slug AS priority_slug, pr.color AS priority_color,
                pr.level AS priority_level, pr.icon AS priority_icon,
@@ -38,6 +40,7 @@ final class TaskRepository extends AbstractRepository
         INNER JOIN board_statuses bs ON bs.id = t.board_status_id
         INNER JOIN users ru ON ru.id = t.reporter_id
         LEFT JOIN users au ON au.id = t.assignee_id
+        LEFT JOIN tasks ep ON ep.id = t.epic_id AND ep.deleted_at IS NULL
     ";
 
     /**
@@ -72,6 +75,94 @@ final class TaskRepository extends AbstractRepository
         $row = $this->fetchOne(self::SELECT . ' WHERE t.id = :id AND t.deleted_at IS NULL LIMIT 1', ['id' => $id]);
 
         return $row === null ? null : Task::fromArray($row);
+    }
+
+    // ---------------------------------------------------------- planning
+    //
+    // Sprints and the backlog hold top-level issues: subtasks follow their
+    // parent's sprint and epics are never planned into one.
+
+    /**
+     * Every card of a sprint (subtasks included), for a scrum board's Kanban.
+     *
+     * @return list<Task>
+     */
+    public function forSprint(int $sprintId): array
+    {
+        return $this->hydrate(
+            ' WHERE t.sprint_id = :sprint AND t.deleted_at IS NULL ORDER BY t.board_status_id ASC, t.position ASC, t.id ASC',
+            ['sprint' => $sprintId],
+        );
+    }
+
+    /**
+     * The issues planned into a sprint, done ones included.
+     *
+     * @return list<Task>
+     */
+    public function sprintIssues(int $sprintId): array
+    {
+        return $this->hydrate(
+            ' WHERE t.sprint_id = :sprint AND t.parent_task_id IS NULL AND t.deleted_at IS NULL
+              ORDER BY (t.resolution IS NOT NULL) ASC, pr.level DESC, t.id ASC',
+            ['sprint' => $sprintId],
+        );
+    }
+
+    /**
+     * A board's open issues not planned into any sprint, most urgent first.
+     *
+     * @return list<Task>
+     */
+    public function backlogOf(int $boardId): array
+    {
+        return $this->hydrate(
+            " WHERE t.board_id = :board AND t.sprint_id IS NULL AND t.parent_task_id IS NULL
+                AND t.type <> 'epic' AND t.resolution IS NULL AND t.deleted_at IS NULL
+              ORDER BY pr.level DESC, t.id ASC",
+            ['board' => $boardId],
+        );
+    }
+
+    /**
+     * The issues of an epic, open ones first.
+     *
+     * @return list<Task>
+     */
+    public function epicIssues(int $epicId): array
+    {
+        return $this->hydrate(
+            ' WHERE t.epic_id = :epic AND t.deleted_at IS NULL ORDER BY (t.resolution IS NOT NULL) ASC, t.id ASC',
+            ['epic' => $epicId],
+        );
+    }
+
+    /** Subtasks travel with their parent between sprints. */
+    public function setSprintForSubtasks(int $parentId, ?int $sprintId): void
+    {
+        $this->execute(
+            'UPDATE tasks SET sprint_id = :sprint WHERE parent_task_id = :parent AND deleted_at IS NULL',
+            ['sprint' => $sprintId, 'parent' => $parentId],
+        );
+    }
+
+    /** Detach an epic's issues (it was deleted or is no longer an epic). */
+    public function clearEpic(int $epicId): void
+    {
+        $this->execute('UPDATE tasks SET epic_id = NULL WHERE epic_id = :epic', ['epic' => $epicId]);
+    }
+
+    /**
+     * @param array<string, mixed> $bindings
+     *
+     * @return list<Task>
+     */
+    private function hydrate(string $whereAndOrder, array $bindings): array
+    {
+        return array_map(
+            static fn (array $row): Task => Task::fromArray($row),
+            $this->fetchAll(self::SELECT . $whereAndOrder, $bindings),
+        );
     }
 
     /** A task by its key's parts: project code ("TT") and number (12). */

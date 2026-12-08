@@ -38,6 +38,7 @@ final class BoardService extends AbstractService
         private readonly LoggerInterface $logger,
         private readonly TaskRepository $tasks,
         private readonly BoardStatusTransitionRepository $transitions,
+        private readonly PlanningService $planning,
     ) {
     }
 
@@ -76,6 +77,8 @@ final class BoardService extends AbstractService
             'statuses' => $this->boardStatuses->forBoard($boardId),
             // The workflow: restricted columns and where their cards may go.
             'transitions' => $this->transitions->forBoard($boardId),
+            // Scrum boards: the sprint the board is showing, or null between sprints.
+            'active_sprint' => $board->type === Board::TYPE_SCRUM ? $this->planning->activeSprint($boardId) : null,
         ];
     }
 

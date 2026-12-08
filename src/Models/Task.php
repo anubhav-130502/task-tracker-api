@@ -56,6 +56,13 @@ final class Task extends AbstractModel
         public readonly ?array $assignee,
         /** How the card was closed (RESOLUTIONS); null while it is open. */
         public readonly ?string $resolution = null,
+        /** Relative size; null = not estimated. */
+        public readonly ?float $storyPoints = null,
+        public readonly ?int $epicId = null,
+        /** {id, task_key, title} of the epic, when there is one. */
+        public readonly ?array $epic = null,
+        /** The sprint it is planned into; null = backlog. */
+        public readonly ?int $sprintId = null,
     ) {
     }
 
@@ -124,6 +131,14 @@ final class Task extends AbstractModel
             reporter: $reporter,
             assignee: $assignee,
             resolution: $attributes['resolution'] ?? null,
+            storyPoints: isset($attributes['story_points']) ? (float) $attributes['story_points'] : null,
+            epicId: isset($attributes['epic_id']) ? (int) $attributes['epic_id'] : null,
+            epic: isset($attributes['epic_number']) ? [
+                'id'       => (int) $attributes['epic_id'],
+                'task_key' => sprintf('%s-%d', (string) ($attributes['project_code'] ?? '?'), (int) $attributes['epic_number']),
+                'title'    => (string) $attributes['epic_title'],
+            ] : null,
+            sprintId: isset($attributes['sprint_id']) ? (int) $attributes['sprint_id'] : null,
         );
     }
 
@@ -147,6 +162,10 @@ final class Task extends AbstractModel
             'position'         => $this->position,
             'estimate_minutes' => $this->estimateMinutes,
             'spent_minutes'    => $this->spentMinutes,
+            'story_points'     => $this->storyPoints,
+            'epic_id'          => $this->epicId,
+            'epic'             => $this->epic,
+            'sprint_id'        => $this->sprintId,
             'due_date'         => $this->dueDate,
             'completed_at'     => self::toIso8601($this->completedAt),
             'resolution'       => $this->resolution,

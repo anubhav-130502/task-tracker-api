@@ -24,6 +24,7 @@ use App\Repositories\NotificationRepository;
 use App\Repositories\PriorityRepository;
 use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
+use App\Repositories\SprintRepository;
 use App\Repositories\TaskLabelRepository;
 use App\Repositories\TaskRepository;
 use App\Repositories\TaskWatcherRepository;
@@ -99,6 +100,7 @@ final class TaskService extends AbstractService
         private readonly LoggerInterface $logger,
         private readonly TaskWatcherRepository $watchers,
         private readonly TaskLinkService $links,
+        private readonly SprintRepository $sprints,
     ) {
     }
 
@@ -114,6 +116,14 @@ final class TaskService extends AbstractService
         $project = $this->requireProject($board->projectId);
 
         $this->policy->assertCanView($actor, $project, $this->projectRoleOf($project, $actor));
+
+        // A scrum board shows the active sprint, and nothing between sprints:
+        // the rest of its work is planned on the backlog.
+        if ($board->type === Board::TYPE_SCRUM) {
+            $active = $this->sprints->activeForBoard($board->id);
+
+            return $active === null ? [] : $this->withExtras($this->tasks->forSprint((int) $active['id']));
+        }
 
         return $this->withExtras($this->tasks->forBoard($boardId, $includeOldDone));
     }
@@ -175,6 +185,10 @@ final class TaskService extends AbstractService
             // this response (after an edit) keeps its subtask progress.
             'subtask_count' => $counts['total'] ?? 0,
             'subtasks_done' => $counts['done'] ?? 0,
+            'sprint'        => $this->sprintSummary($task->sprintId),
+            'epic_issues'   => $task->type === Task::TYPE_EPIC
+                ? array_map(static fn (Task $issue): array => $issue->toArray(), $this->tasks->epicIssues($task->id))
+                : null,
             'links'         => $this->links->visibleLinks($actor, $task),
             'watchers'      => $this->watchers->forTask($task->id),
             'is_watching'   => $this->watchers->isWatching($task->id, $actor->id),
@@ -232,6 +246,12 @@ final class TaskService extends AbstractService
 
         $labelIds = $this->requireLabelIds($project->id, $data['label_ids'] ?? null);
         $parentId = $this->resolveParent(null, $board->id, $data['parent_task_id'] ?? null);
+        $type     = (string) ($data['type'] ?? Task::TYPE_TASK);
+        $epicId   = $this->resolveEpic(null, $project->id, $type, $parentId, $data['epic_id'] ?? null);
+        // A subtask is planned with its parent, whatever was sent.
+        $sprintId = $parentId !== null
+            ? $this->tasks->findById($parentId)?->sprintId
+            : $this->resolveSprint($board->id, $type, $data['sprint_id'] ?? null);
 
         $attributes = [
             'uuid'             => Uuid::v4(),
@@ -244,9 +264,12 @@ final class TaskService extends AbstractService
             'assignee_id'      => $assigneeId,
             'title'            => trim((string) $data['title']),
             'description'      => $this->nullable($data['description'] ?? null),
-            'type'             => (string) ($data['type'] ?? Task::TYPE_TASK),
+            'type'             => $type,
             'estimate_minutes' => $this->nullableInt($data['estimate_minutes'] ?? null),
             'spent_minutes'    => (int) ($data['spent_minutes'] ?? 0),
+            'story_points'     => self::points($data['story_points'] ?? null),
+            'epic_id'          => $epicId,
+            'sprint_id'        => $sprintId,
             'due_date'         => $this->nullable($data['due_date'] ?? null),
         ];
 
@@ -345,6 +368,25 @@ final class TaskService extends AbstractService
             ? $this->resolveParent($task, $task->boardId, $data['parent_task_id'])
             : $task->parentTaskId;
 
+        $type = (string) ($data['type'] ?? $task->type);
+
+        // Absent = unchanged, except that becoming an epic or a subtask takes
+        // an issue out of its epic (and out of its own sprint planning, below).
+        if (array_key_exists('epic_id', $data)) {
+            $epicId = $this->resolveEpic($task, $task->projectId, $type, $parentId, $data['epic_id']);
+        } else {
+            $epicId = $type === Task::TYPE_EPIC || $parentId !== null ? null : $task->epicId;
+        }
+
+        if ($parentId !== null) {
+            $sprintId = $parentId === $task->parentTaskId ? $task->sprintId : $this->tasks->findById($parentId)?->sprintId;
+        } elseif (array_key_exists('sprint_id', $data)) {
+            // Refuses an epic, so asking to plan one is an error, not a no-op.
+            $sprintId = $this->resolveSprint($task->boardId, $type, $data['sprint_id'], $type === Task::TYPE_EPIC ? null : $task->sprintId);
+        } else {
+            $sprintId = $type === Task::TYPE_EPIC ? null : $task->sprintId;
+        }
+
         $attributes = [
             // Every field: absent = unchanged, explicit null = cleared. (A
             // missing description used to CLEAR it while a missing label_ids
@@ -353,7 +395,7 @@ final class TaskService extends AbstractService
             'description'      => array_key_exists('description', $data)
                 ? $this->nullable($data['description'])
                 : $task->description,
-            'type'             => (string) ($data['type'] ?? $task->type),
+            'type'             => $type,
             'priority_id'      => $priorityId,
             'assignee_id'      => $assigneeId,
             'estimate_minutes' => array_key_exists('estimate_minutes', $data)
@@ -366,6 +408,11 @@ final class TaskService extends AbstractService
                 ? $this->nullable($data['due_date'])
                 : $task->dueDate,
             'parent_task_id'   => $parentId,
+            'story_points'     => array_key_exists('story_points', $data)
+                ? self::points($data['story_points'])
+                : $task->storyPoints,
+            'epic_id'          => $epicId,
+            'sprint_id'        => $sprintId,
         ];
 
         // A resolution belongs to a closed card only: it can be changed
@@ -394,6 +441,15 @@ final class TaskService extends AbstractService
         // Fields and labels change together or not at all.
         $this->tasks->atomically(function () use ($task, $attributes, $labelIds, $actor): void {
             $this->tasks->update($task->id, $attributes);
+
+            if ($attributes['sprint_id'] !== $task->sprintId) {
+                $this->tasks->setSprintForSubtasks($task->id, $attributes['sprint_id']);
+            }
+
+            // No longer an epic: its issues no longer belong to it.
+            if ($task->type === Task::TYPE_EPIC && $attributes['type'] !== Task::TYPE_EPIC) {
+                $this->tasks->clearEpic($task->id);
+            }
 
             if ($labelIds !== null) {
                 $this->taskLabels->sync($task->id, $labelIds, $actor->id);
@@ -444,6 +500,10 @@ final class TaskService extends AbstractService
             || $before->estimateMinutes !== $attributes['estimate_minutes']
             || $before->spentMinutes !== $attributes['spent_minutes']
             || $before->parentTaskId !== $attributes['parent_task_id']
+            // Absent when the caller (a move) doesn't touch them.
+            || $before->storyPoints !== (array_key_exists('story_points', $attributes) ? $attributes['story_points'] : $before->storyPoints)
+            || $before->epicId !== (array_key_exists('epic_id', $attributes) ? $attributes['epic_id'] : $before->epicId)
+            || $before->sprintId !== (array_key_exists('sprint_id', $attributes) ? $attributes['sprint_id'] : $before->sprintId)
             || ($attributes['resolution'] ?? $before->resolution) !== $before->resolution
             || $before->dueDate !== $attributes['due_date'];
 
@@ -850,6 +910,10 @@ final class TaskService extends AbstractService
             $deletedAt = gmdate('Y-m-d H:i:s');
             $this->tasks->softDelete($task->id, $deletedAt);
             $this->tasks->softDeleteSubtasks($task->id, $deletedAt);
+
+            if ($task->type === Task::TYPE_EPIC) {
+                $this->tasks->clearEpic($task->id);
+            }
 
             $this->activityLogs->log(
                 $actor->id,
@@ -1424,6 +1488,92 @@ final class TaskService extends AbstractService
      * one. The parent must be on the same board - a subtask is a card on the
      * board like any other.
      */
+    /**
+     * The epic an issue may belong to: an epic of the same project, and the
+     * issue itself must be neither an epic nor a subtask.
+     */
+    private function resolveEpic(?Task $self, int $projectId, string $type, ?int $parentId, mixed $value): ?int
+    {
+        $epicId = $this->nullableInt($value);
+
+        if ($epicId === null) {
+            return null;
+        }
+
+        $fail = static fn (string $message): ValidationException => new ValidationException(
+            [['field' => 'epic_id', 'message' => $message]],
+            'The given data was invalid.',
+        );
+
+        if ($type === Task::TYPE_EPIC) {
+            throw $fail('An epic cannot belong to another epic.');
+        }
+
+        if ($parentId !== null) {
+            throw $fail('A subtask belongs to its parent, not to an epic.');
+        }
+
+        $epic = $this->tasks->findById($epicId);
+
+        if ($epic === null || $epic->projectId !== $projectId || $epic->type !== Task::TYPE_EPIC || $epic->id === $self?->id) {
+            throw $fail('Choose an epic of this project.');
+        }
+
+        return $epicId;
+    }
+
+    /**
+     * The sprint an issue may be planned into: an unfinished sprint of the
+     * same board. Epics are never planned; a subtask follows its parent
+     * (handled by the caller). An issue may stay in its current sprint even
+     * if that sprint has since closed.
+     */
+    private function resolveSprint(int $boardId, string $type, mixed $value, ?int $currentSprintId = null): ?int
+    {
+        $sprintId = $this->nullableInt($value);
+
+        if ($sprintId === null || $sprintId === $currentSprintId) {
+            return $sprintId;
+        }
+
+        $fail = static fn (string $message): ValidationException => new ValidationException(
+            [['field' => 'sprint_id', 'message' => $message]],
+            'The given data was invalid.',
+        );
+
+        if ($type === Task::TYPE_EPIC) {
+            throw $fail('Epics are not planned into sprints; plan their issues instead.');
+        }
+
+        $sprint = $this->sprints->find($sprintId);
+
+        if ($sprint === null || (int) $sprint['board_id'] !== $boardId) {
+            throw $fail('Choose a sprint of this board.');
+        }
+
+        if ($sprint['state'] === 'closed') {
+            throw $fail(sprintf('%s is already complete.', $sprint['name']));
+        }
+
+        return $sprintId;
+    }
+
+    /**
+     * @return array{id: int, name: string, state: string}|null
+     */
+    private function sprintSummary(?int $sprintId): ?array
+    {
+        $sprint = $sprintId === null ? null : $this->sprints->find($sprintId);
+
+        return $sprint === null ? null : ['id' => (int) $sprint['id'], 'name' => (string) $sprint['name'], 'state' => (string) $sprint['state']];
+    }
+
+    private static function points(mixed $value): ?float
+    {
+        // Rounded to the half point the column stores.
+        return $value === null || $value === '' ? null : round((float) $value * 2) / 2;
+    }
+
     private function resolveParent(?Task $self, int $boardId, mixed $value): ?int
     {
         $parentId = $this->nullableInt($value);
@@ -1469,6 +1619,8 @@ final class TaskService extends AbstractService
         return [
             'statuses'    => $this->boardStatuses->forBoard($boardId),
             'transitions' => $this->transitions->forBoard($boardId),
+            // A sprint starting or ending changes what a scrum board shows.
+            'sprint'      => $this->sprints->activeForBoard($boardId)['id'] ?? null,
         ];
     }
 

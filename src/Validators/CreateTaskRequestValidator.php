@@ -27,6 +27,9 @@ final class CreateTaskRequestValidator extends AbstractRequestValidator
             'estimate_minutes' => 'nullable|integer|min:0',
             'spent_minutes'    => 'nullable|integer|min:0|max:10000000',
             'parent_task_id'   => 'nullable|integer',
+            'story_points'     => 'nullable|numeric|min:0|max:999',
+            'epic_id'          => 'nullable|integer',
+            'sprint_id'        => 'nullable|integer',
             'label_ids'        => 'nullable|array|max:100',
         ];
     }

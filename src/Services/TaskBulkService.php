@@ -27,7 +27,7 @@ final class TaskBulkService extends AbstractService
     use ResolvesTasks;
 
     /** The fields a bulk edit may set. */
-    private const EDITABLE = ['assignee_id', 'priority_id', 'due_date', 'type'];
+    private const EDITABLE = ['assignee_id', 'priority_id', 'due_date', 'type', 'sprint_id', 'epic_id', 'story_points'];
 
     public function __construct(
         private readonly TaskService $taskService,
@@ -55,7 +55,7 @@ final class TaskBulkService extends AbstractService
         $fields = array_intersect_key($changes, array_flip(self::EDITABLE));
 
         if ($action === 'update' && $fields === []) {
-            throw self::invalid('changes', 'Choose at least one field to change: assignee, priority, due date or type.');
+            throw self::invalid('changes', 'Choose at least one field to change: assignee, priority, due date, type, sprint, epic or story points.');
         }
 
         if ($action === 'move' && !isset($changes['board_status_id'])) {
@@ -123,7 +123,7 @@ final class TaskBulkService extends AbstractService
      */
     private static function assertValues(array $changes): void
     {
-        foreach (['assignee_id', 'priority_id', 'board_status_id', 'spent_minutes'] as $field) {
+        foreach (['assignee_id', 'priority_id', 'board_status_id', 'spent_minutes', 'sprint_id', 'epic_id'] as $field) {
             if (isset($changes[$field]) && filter_var($changes[$field], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]) === false) {
                 throw self::invalid("changes.{$field}", 'Must be a whole number.');
             }
@@ -131,6 +131,10 @@ final class TaskBulkService extends AbstractService
 
         if (isset($changes['priority_id']) && (int) $changes['priority_id'] === 0) {
             throw self::invalid('changes.priority_id', 'Choose a priority.');
+        }
+
+        if (isset($changes['story_points']) && (!is_numeric($changes['story_points']) || $changes['story_points'] < 0 || $changes['story_points'] > 999)) {
+            throw self::invalid('changes.story_points', 'Story points are a number from 0 to 999.');
         }
 
         if (isset($changes['type']) && !in_array($changes['type'], Task::TYPES, true)) {

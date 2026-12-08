@@ -4,8 +4,8 @@
 --  GENERATED FILE - do not edit by hand.
 --  Rebuild with: php bin/build-install-sql.php
 --
---  Generated: 2026-12-08 11:20:19 UTC
---  Contents:  26 tables, reference data, demo workspace
+--  Generated: 2026-12-08 12:20:10 UTC
+--  Contents:  27 tables, reference data, demo workspace
 --
 --  Import via phpMyAdmin: Import tab -> choose this file -> Go
 --  Import via CLI:        mysql -u root -p < database/install.sql
@@ -736,6 +736,46 @@ CREATE TABLE task_watchers (
   COLLATE = utf8mb4_unicode_ci
   ROW_FORMAT = DYNAMIC;
 
+-- 033_create_sprints_table.sql
+CREATE TABLE sprints (
+    id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    board_id          BIGINT UNSIGNED NOT NULL,
+    name              VARCHAR(120)    NOT NULL,
+    goal              VARCHAR(500)        NULL DEFAULT NULL,
+    state             ENUM('planned', 'active', 'closed') NOT NULL DEFAULT 'planned',
+    start_date        DATE                NULL DEFAULT NULL,
+    end_date          DATE                NULL DEFAULT NULL,
+    started_at        TIMESTAMP           NULL DEFAULT NULL,
+    completed_at      TIMESTAMP           NULL DEFAULT NULL,
+    committed_points  DECIMAL(8, 1)       NULL DEFAULT NULL,
+    completed_points  DECIMAL(8, 1)       NULL DEFAULT NULL,
+    incomplete_points DECIMAL(8, 1)       NULL DEFAULT NULL,
+    created_by        BIGINT UNSIGNED     NULL DEFAULT NULL,
+    created_at        TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_sprints_board_state (board_id, state),
+    CONSTRAINT fk_sprints_board FOREIGN KEY (board_id) REFERENCES boards (id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_sprints_creator FOREIGN KEY (created_by) REFERENCES users (id)
+        ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
+-- 034_add_planning_fields_to_tasks.sql
+ALTER TABLE tasks
+    ADD COLUMN story_points DECIMAL(5, 1) UNSIGNED NULL DEFAULT NULL AFTER spent_minutes,
+    ADD COLUMN epic_id      BIGINT UNSIGNED        NULL DEFAULT NULL AFTER parent_task_id,
+    ADD COLUMN sprint_id    BIGINT UNSIGNED        NULL DEFAULT NULL AFTER epic_id,
+    ADD KEY idx_tasks_epic (epic_id),
+    ADD KEY idx_tasks_sprint (sprint_id),
+    ADD CONSTRAINT fk_tasks_epic FOREIGN KEY (epic_id) REFERENCES tasks (id)
+        ON UPDATE CASCADE ON DELETE SET NULL,
+    ADD CONSTRAINT fk_tasks_sprint FOREIGN KEY (sprint_id) REFERENCES sprints (id)
+        ON UPDATE CASCADE ON DELETE SET NULL;
+
 -- -------------------------------------------------------------------------
 --  REFERENCE DATA (roles, priorities, default board statuses)
 -- -------------------------------------------------------------------------
@@ -1024,7 +1064,9 @@ INSERT INTO migrations (migration, batch) VALUES
     ('029_add_required_fields_to_board_statuses.sql', 1),
     ('030_create_board_status_transitions_table.sql', 1),
     ('031_create_task_links_table.sql', 1),
-    ('032_create_task_watchers_table.sql', 1)
+    ('032_create_task_watchers_table.sql', 1),
+    ('033_create_sprints_table.sql', 1),
+    ('034_add_planning_fields_to_tasks.sql', 1)
 ON DUPLICATE KEY UPDATE batch = VALUES(batch);
 
 SET FOREIGN_KEY_CHECKS = 1;

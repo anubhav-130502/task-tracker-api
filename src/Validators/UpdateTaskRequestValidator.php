@@ -28,6 +28,9 @@ final class UpdateTaskRequestValidator extends AbstractRequestValidator
             'estimate_minutes' => 'nullable|integer|min:0',
             'spent_minutes'    => 'nullable|integer|min:0|max:10000000',
             'parent_task_id'   => 'nullable|integer',
+            'story_points'     => 'nullable|numeric|min:0|max:999',
+            'epic_id'          => 'nullable|integer',
+            'sprint_id'        => 'nullable|integer',
             'resolution'       => 'nullable|string|in:done,wont_do,duplicate,cannot_reproduce',
             'label_ids'        => 'nullable|array|max:100',
         ];

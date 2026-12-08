@@ -151,7 +151,17 @@ Projects — open to every authenticated user; per-project visibility enforced b
 | PUT / DELETE | `/projects/{id}/members/{userId}` | Change role / remove |
 | GET / POST | `/projects/{id}/boards` | List / create boards in the project |
 | GET | `/projects/{id}/tasks` | Paginated, filterable, sortable cross-board task list |
-| POST | `/projects/{id}/tasks/bulk` | One change to many of the project's issues: `{ "action": "update" \| "move" \| "delete", "task_ids": [...] (1-100), "changes": {...} }`. `update` takes `assignee_id`, `priority_id`, `due_date`, `type`; `move` takes `board_status_id` (plus `resolution`, `assignee_id`, `spent_minutes` for the column's requirements) and puts cards at the bottom. Each issue goes through the same checks as a single edit; answers `{ "succeeded": [ids], "failed": [{ "id", "task_key", "message" }] }`. Issues of other projects are reported as failed and never touched |
+| POST | `/projects/{id}/tasks/bulk` | One change to many of the project's issues: `{ "action": "update" \| "move" \| "delete", "task_ids": [...] (1-100), "changes": {...} }`. `update` takes `assignee_id`, `priority_id`, `due_date`, `type`, `sprint_id`, `epic_id`, `story_points`; `move` takes `board_status_id` (plus `resolution`, `assignee_id`, `spent_minutes` for the column's requirements) and puts cards at the bottom. Each issue goes through the same checks as a single edit; answers `{ "succeeded": [ids], "failed": [{ "id", "task_key", "message" }] }`. Issues of other projects are reported as failed and never touched |
+| GET | `/projects/{id}/epics` | The project's epics with progress: `issue_count`, `done_count`, `points`, `done_points`, `is_closed` |
+| GET | `/boards/{id}/backlog` | The backlog screen: `sprints` (unfinished, running first, each with totals and `issues`), `backlog` (open top-level non-epic issues in no sprint, by priority), `epics` |
+| GET | `/boards/{id}/sprints` | Unfinished sprints with totals, no issues (for pickers) |
+| POST | `/boards/{id}/sprints` | Create a planned sprint (scrum boards; board editors): `{ name?, goal?, start_date?, end_date? }`. A blank name becomes `<CODE> Sprint N` |
+| PATCH | `/sprints/{id}` | Rename, change the goal or dates (a completed sprint keeps its dates) |
+| DELETE | `/sprints/{id}` | Planned sprints only; their issues return to the backlog |
+| POST | `/sprints/{id}/start` | Start a planned sprint: one running sprint per board, at least one issue, both dates required (default today + 14 days). Records `committed_points` |
+| POST | `/sprints/{id}/complete` | Complete the running sprint: `{ move_to: sprintId \| null }` sends unfinished issues (and their subtasks) to a planned sprint or the backlog. Records `completed_points` (resolved as done) and `incomplete_points`; answers with `moved_issues` |
+| GET | `/sprints/{id}/report` | Burndown of a started sprint: `days: [{ date, remaining, ideal }]` (`remaining` null for days to come, `ideal` null after the end), plus `committed` and current `scope` |
+| GET | `/boards/{id}/velocity` | Committed vs completed points of the last 7 completed sprints, with the `average` completed |
 | GET / POST | `/projects/{id}/labels` | List / create labels |
 
 Boards & tasks — `BoardPolicy`/`TaskPolicy` delegate to the parent project:
@@ -267,3 +277,17 @@ completion trend and the "completed tasks" report. Cards closed any other way (w
 cannot reproduce) are neither completed nor open/overdue; project progress reports them as
 `closed_other_tasks` and leaves them out of `percent_complete`.
 
+## Planning: story points, epics and sprints
+
+- `story_points` (0-999, rounded to the half point) can be set on any issue. Only top-level issues
+  count toward sprint, epic and velocity totals.
+- `epic_id` links an issue to an epic of the same project. Epics and subtasks can't have one;
+  making an epic anything else (or deleting it) unlinks its issues. `GET /tasks/{id}` of an epic
+  includes `epic_issues`.
+- `sprint_id` plans an issue into an unfinished sprint of its own board (`null` = backlog). It is
+  an issue edit, so anyone who may edit the issue may plan it; running sprints needs board-edit
+  rights. Epics are never planned, subtasks always follow their parent, and a completed sprint
+  can't be planned into.
+- A **scrum** board's `GET /boards/{id}/tasks` returns only the running sprint's cards (none between
+  sprints), and `GET /boards/{id}` includes `active_sprint`. Starting or completing a sprint changes
+  the board's live-update version.

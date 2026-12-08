@@ -21,6 +21,7 @@ use App\Controllers\RoleController;
 use App\Controllers\SearchController;
 use App\Controllers\SettingsController;
 use App\Controllers\StatusTemplateController;
+use App\Controllers\PlanningController;
 use App\Controllers\TaskCollaborationController;
 use App\Controllers\TaskController;
 use App\Controllers\UserController;
@@ -123,6 +124,7 @@ return static function (App $app): void {
             $projects->get('/{id:[0-9]+}/tasks', [TaskController::class, 'forProject']);
             // One change to many of the project's issues - see TaskBulkService.
             $projects->post('/{id:[0-9]+}/tasks/bulk', [TaskCollaborationController::class, 'bulk']);
+            $projects->get('/{id:[0-9]+}/epics', [PlanningController::class, 'epics']);
 
             // Labels are tags scoped to a project - the picker a task's
             // label_ids come from.
@@ -155,6 +157,12 @@ return static function (App $app): void {
             // board, so they nest here too; every other task action addresses
             // the task directly via the /tasks group below.
             $boards->get('/{id:[0-9]+}/tasks', [TaskController::class, 'index']);
+
+            // Scrum planning: the backlog, sprints and velocity.
+            $boards->get('/{id:[0-9]+}/backlog', [PlanningController::class, 'backlog']);
+            $boards->get('/{id:[0-9]+}/sprints', [PlanningController::class, 'index']);
+            $boards->post('/{id:[0-9]+}/sprints', [PlanningController::class, 'store']);
+            $boards->get('/{id:[0-9]+}/velocity', [PlanningController::class, 'velocity']);
             $boards->post('/{id:[0-9]+}/tasks', [TaskController::class, 'store']);
         })->add(AuthMiddleware::class);
 
@@ -191,6 +199,14 @@ return static function (App $app): void {
 
         // ---- Attachments ------------------------------------------------------
         $group->delete('/task-links/{id:[0-9]+}', [TaskCollaborationController::class, 'removeLink'])->add(AuthMiddleware::class);
+
+        $group->group('/sprints', function (RouteCollectorProxy $sprints): void {
+            $sprints->patch('/{id:[0-9]+}', [PlanningController::class, 'update']);
+            $sprints->delete('/{id:[0-9]+}', [PlanningController::class, 'destroy']);
+            $sprints->post('/{id:[0-9]+}/start', [PlanningController::class, 'start']);
+            $sprints->post('/{id:[0-9]+}/complete', [PlanningController::class, 'complete']);
+            $sprints->get('/{id:[0-9]+}/report', [PlanningController::class, 'report']);
+        })->add(AuthMiddleware::class);
 
         $group->group('/attachments', function (RouteCollectorProxy $attachments): void {
             $attachments->get('/{id:[0-9]+}/download', [AttachmentController::class, 'download']);
