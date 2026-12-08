@@ -110,9 +110,21 @@ final class BoardRepository extends AbstractRepository
         );
     }
 
-    public function softDelete(int $id): void
+    public function softDelete(int $id, ?string $deletedAt = null): void
     {
-        $this->execute('UPDATE boards SET deleted_at = NOW() WHERE id = :id AND deleted_at IS NULL', ['id' => $id]);
+        $this->execute(
+            'UPDATE boards SET deleted_at = COALESCE(:at, NOW()) WHERE id = :id AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'id' => $id],
+        );
+    }
+
+    /** Soft-delete every live board of a project, stamped with one shared time (see TaskRepository::softDeleteForBoard). */
+    public function softDeleteForProject(int $projectId, string $deletedAt): int
+    {
+        return $this->execute(
+            'UPDATE boards SET deleted_at = :at WHERE project_id = :project AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'project' => $projectId],
+        );
     }
 
     /**

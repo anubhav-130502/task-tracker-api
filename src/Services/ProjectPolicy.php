@@ -69,6 +69,19 @@ final class ProjectPolicy extends AbstractService
         return $this->isAdmin($actor) || $this->owns($actor, $project) || $projectRole !== null;
     }
 
+    /**
+     * An archived project is read-only: its boards, tasks, comments,
+     * attachments and labels can be viewed but not changed until the project
+     * is unarchived. Archive/unarchive themselves are deliberately NOT gated
+     * by this (see assertCanArchive) - otherwise there would be no way back.
+     */
+    public function assertNotArchived(Project $project): void
+    {
+        if ($project->isArchived()) {
+            throw new ForbiddenException('This project is archived. Unarchive it to make changes.');
+        }
+    }
+
     public function assertCanUpdate(User $actor, Project $project, ?string $projectRole): void
     {
         if ($this->canManage($actor, $project, $projectRole) || $this->hasGlobal($actor, 'projects.edit')) {

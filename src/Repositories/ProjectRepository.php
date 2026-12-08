@@ -193,9 +193,12 @@ final class ProjectRepository extends AbstractRepository
         $this->execute('UPDATE projects SET status = :status WHERE id = :id', ['status' => $status, 'id' => $id]);
     }
 
-    public function softDelete(int $id): void
+    public function softDelete(int $id, ?string $deletedAt = null): void
     {
-        $this->execute('UPDATE projects SET deleted_at = NOW() WHERE id = :id AND deleted_at IS NULL', ['id' => $id]);
+        $this->execute(
+            'UPDATE projects SET deleted_at = COALESCE(:at, NOW()) WHERE id = :id AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'id' => $id],
+        );
     }
 
     /**

@@ -21,3 +21,4 @@ WHERE b.deleted_at IS NULL;
 -- Not reversible: a backfilled row is indistinguishable from one a manager
 -- added by hand through the board members UI afterwards, so there is nothing
 -- safe to delete here.
+DO 0;

@@ -301,6 +301,46 @@ final class TaskRepository extends AbstractRepository
         );
     }
 
+    /**
+     * Clear a user's assignment on every still-open task of a project - run
+     * when they leave the project, so no open card is left assigned to
+     * someone who can no longer see it. Completed tasks keep their assignee
+     * as a historical record (reports count "completed by").
+     *
+     * @return int Number of tasks unassigned.
+     */
+    public function unassignOpenTasksInProject(int $projectId, int $userId): int
+    {
+        return $this->execute(
+            'UPDATE tasks SET assignee_id = NULL
+             WHERE project_id = :project AND assignee_id = :user
+               AND completed_at IS NULL AND deleted_at IS NULL',
+            ['project' => $projectId, 'user' => $userId],
+        );
+    }
+
+    /**
+     * Soft-delete every live task of a board, stamped with the given time so
+     * the board and its tasks share one deleted_at (a future restore can
+     * match on it to bring back exactly what went with the board).
+     */
+    public function softDeleteForBoard(int $boardId, string $deletedAt): int
+    {
+        return $this->execute(
+            'UPDATE tasks SET deleted_at = :at WHERE board_id = :board AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'board' => $boardId],
+        );
+    }
+
+    /** As softDeleteForBoard(), for every live task of a whole project. */
+    public function softDeleteForProject(int $projectId, string $deletedAt): int
+    {
+        return $this->execute(
+            'UPDATE tasks SET deleted_at = :at WHERE project_id = :project AND deleted_at IS NULL',
+            ['at' => $deletedAt, 'project' => $projectId],
+        );
+    }
+
     public function stampCompletion(int $id, bool $completed): void
     {
         $this->execute(

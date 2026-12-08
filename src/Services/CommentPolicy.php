@@ -37,6 +37,9 @@ final class CommentPolicy extends AbstractService
     public function assertCanCreate(User $actor, Project $project, ?string $projectRole): void
     {
         if ($this->projectPolicy->canView($actor, $project, $projectRole)) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 
@@ -48,6 +51,9 @@ final class CommentPolicy extends AbstractService
         if ($comment->userId === $actor->id
             || $this->projectPolicy->canManage($actor, $project, $projectRole)
             || $this->projectPolicy->hasGlobal($actor, 'comments.moderate')) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 
@@ -59,6 +65,9 @@ final class CommentPolicy extends AbstractService
         if ($comment->userId === $actor->id
             || $this->projectPolicy->canManage($actor, $project, $projectRole)
             || $this->projectPolicy->hasGlobal($actor, 'comments.moderate')) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 

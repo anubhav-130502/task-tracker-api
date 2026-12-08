@@ -60,6 +60,8 @@ final class LabelService extends AbstractService
             throw new ForbiddenException('You do not have permission to create labels in this project.');
         }
 
+        $this->policy->assertNotArchived($project);
+
         $name = trim((string) $data['name']);
 
         if ($this->labels->nameTaken($projectId, $name)) {

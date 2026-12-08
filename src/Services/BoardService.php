@@ -14,6 +14,7 @@ use App\Repositories\BoardRepository;
 use App\Repositories\BoardStatusRepository;
 use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
+use App\Repositories\TaskRepository;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -34,6 +35,7 @@ final class BoardService extends AbstractService
         private readonly ProjectMemberRepository $projectMembers,
         private readonly BoardPolicy $policy,
         private readonly LoggerInterface $logger,
+        private readonly TaskRepository $tasks,
     ) {
     }
 
@@ -209,7 +211,16 @@ final class BoardService extends AbstractService
 
         $this->policy->assertCanDelete($actor, $project, $this->projectRoleOf($project, $actor));
 
-        $this->boards->softDelete($board->id);
+        // The board's cards go with it, in one step and with one shared
+        // timestamp. Left behind, they would keep showing up everywhere that
+        // lists tasks without joining boards - the project-wide task list,
+        // the dashboard, reports, search - and stay editable via /tasks/{id}.
+        $deletedAt    = gmdate('Y-m-d H:i:s');
+        $tasksDeleted = $this->tasks->atomically(function () use ($board, $deletedAt): int {
+            $this->boards->softDelete($board->id, $deletedAt);
+
+            return $this->tasks->softDeleteForBoard($board->id, $deletedAt);
+        });
 
         // Losing the default board must not leave the project without one, so
         // the longest-standing survivor is promoted automatically.
@@ -221,7 +232,11 @@ final class BoardService extends AbstractService
             }
         }
 
-        $this->logger->info('Board deleted', ['actor_id' => $actor->id, 'board_id' => $board->id]);
+        $this->logger->info('Board deleted', [
+            'actor_id'      => $actor->id,
+            'board_id'      => $board->id,
+            'tasks_deleted' => $tasksDeleted,
+        ]);
     }
 
     // ------------------------------------------------------------- members

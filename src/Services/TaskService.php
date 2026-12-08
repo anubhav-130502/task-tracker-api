@@ -268,7 +268,12 @@ final class TaskService extends AbstractService
             ? $this->nullableInt($data['assignee_id'])
             : $task->assigneeId;
 
-        if ($assigneeId !== null) {
+        // Only a CHANGED assignee is re-validated. An assignee who has since
+        // left the project (or was removed before ProjectService started
+        // unassigning on removal) must not make every other edit to the task
+        // fail - the task stays editable, and picking a new assignee is
+        // still checked.
+        if ($assigneeId !== null && $assigneeId !== $task->assigneeId) {
             $this->assertAssigneeIsMember($project->id, $assigneeId);
         }
 
@@ -676,6 +681,16 @@ final class TaskService extends AbstractService
         $this->policy->assertCanUpdate($actor, $project, $this->projectRoleOf($project, $actor));
 
         if ($file->getError() !== UPLOAD_ERR_OK) {
+            // The client only ever sees the friendly message below - log the
+            // real PHP upload error code so a misconfigured ini limit or a
+            // full disk isn't mistaken for a flaky one-off failure.
+            $this->logger->warning('Attachment upload rejected: PHP reported an upload error', [
+                'actor_id'   => $actor->id,
+                'task_id'    => $task->id,
+                'error_code' => $file->getError(),
+                'error_reason' => self::uploadErrorReason($file->getError()),
+            ]);
+
             throw new ValidationException(
                 [['field' => 'file', 'message' => 'The file failed to upload. Please try again.']],
                 'The given data was invalid.',
@@ -685,6 +700,12 @@ final class TaskService extends AbstractService
         $size = $file->getSize() ?? 0;
 
         if ($size <= 0) {
+            $this->logger->warning('Attachment upload rejected: empty file', [
+                'actor_id' => $actor->id,
+                'task_id'  => $task->id,
+                'filename' => $file->getClientFilename(),
+            ]);
+
             throw new ValidationException(
                 [['field' => 'file', 'message' => 'That file is empty.']],
                 'The given data was invalid.',
@@ -692,6 +713,13 @@ final class TaskService extends AbstractService
         }
 
         if ($size > self::MAX_ATTACHMENT_BYTES) {
+            $this->logger->warning('Attachment upload rejected: file too large', [
+                'actor_id'  => $actor->id,
+                'task_id'   => $task->id,
+                'size_bytes' => $size,
+                'max_bytes'  => self::MAX_ATTACHMENT_BYTES,
+            ]);
+
             throw new ValidationException(
                 [['field' => 'file', 'message' => 'Files must be 20MB or smaller.']],
                 'The given data was invalid.',
@@ -816,6 +844,15 @@ final class TaskService extends AbstractService
             }
         }
 
+        // Reached only once every allowance above has failed - log what
+        // fileinfo actually saw so "not supported" is diagnosable instead of
+        // a dead end (a browser reporting the wrong Content-Type, an
+        // extension that doesn't match the real bytes, etc.).
+        $this->logger->warning('Attachment upload rejected: unsupported file type', [
+            'claimed_extension' => $claimedExtension,
+            'detected_mime'     => $detected,
+        ]);
+
         return null;
     }
 
@@ -831,6 +868,21 @@ final class TaskService extends AbstractService
         $zip->close();
 
         return $hasManifest;
+    }
+
+    /** Human-readable meaning of one of PHP's UPLOAD_ERR_* constants, for logging. */
+    private static function uploadErrorReason(int $code): string
+    {
+        return match ($code) {
+            UPLOAD_ERR_INI_SIZE => 'Exceeds upload_max_filesize in php.ini.',
+            UPLOAD_ERR_FORM_SIZE => 'Exceeds the MAX_FILE_SIZE the form specified.',
+            UPLOAD_ERR_PARTIAL => 'Only part of the file was uploaded (connection interrupted).',
+            UPLOAD_ERR_NO_FILE => 'No file was uploaded.',
+            UPLOAD_ERR_NO_TMP_DIR => 'Missing a temporary folder on the server.',
+            UPLOAD_ERR_CANT_WRITE => 'Failed to write the file to disk.',
+            UPLOAD_ERR_EXTENSION => 'A PHP extension stopped the upload.',
+            default => "Unknown upload error code {$code}.",
+        };
     }
 
     /**

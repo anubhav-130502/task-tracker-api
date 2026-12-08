@@ -12,9 +12,11 @@ use App\Models\Project;
 use App\Models\Role;
 use App\Models\User;
 use App\Repositories\BoardMemberRepository;
+use App\Repositories\BoardRepository;
 use App\Repositories\ProjectMemberRepository;
 use App\Repositories\ProjectRepository;
 use App\Repositories\RoleRepository;
+use App\Repositories\TaskRepository;
 use App\Repositories\UserRepository;
 use Psr\Log\LoggerInterface;
 
@@ -34,6 +36,8 @@ final class ProjectService extends AbstractService
         private readonly ProjectPolicy $policy,
         private readonly LoggerInterface $logger,
         private readonly BoardMemberRepository $boardMembers,
+        private readonly TaskRepository $tasks,
+        private readonly BoardRepository $boards,
     ) {
     }
 
@@ -250,9 +254,25 @@ final class ProjectService extends AbstractService
 
         $this->policy->assertCanDelete($actor, $project);
 
-        $this->projects->softDelete($project->id);
+        // Boards and tasks go with the project, in one step and with one
+        // shared timestamp - see BoardService::delete for why leaving them
+        // live is a problem.
+        $deletedAt = gmdate('Y-m-d H:i:s');
+        [$boardsDeleted, $tasksDeleted] = $this->tasks->atomically(function () use ($project, $deletedAt): array {
+            $this->projects->softDelete($project->id, $deletedAt);
 
-        $this->logger->info('Project deleted', ['actor_id' => $actor->id, 'project_id' => $project->id]);
+            return [
+                $this->boards->softDeleteForProject($project->id, $deletedAt),
+                $this->tasks->softDeleteForProject($project->id, $deletedAt),
+            ];
+        });
+
+        $this->logger->info('Project deleted', [
+            'actor_id'       => $actor->id,
+            'project_id'     => $project->id,
+            'boards_deleted' => $boardsDeleted,
+            'tasks_deleted'  => $tasksDeleted,
+        ]);
     }
 
     // ------------------------------------------------------------- members
@@ -384,11 +404,17 @@ final class ProjectService extends AbstractService
         // silently keep working on its boards.
         $boardsAffected = $this->boardMembers->removeUserFromProjectBoards($projectId, $userId);
 
+        // A non-member can no longer be assigned anything here (see
+        // TaskService::assertAssigneeIsMember), so their open cards go back
+        // to "Unassigned" instead of pointing at someone who can't see them.
+        $tasksUnassigned = $this->tasks->unassignOpenTasksInProject($projectId, $userId);
+
         $this->logger->info('Project member removed', [
-            'actor_id'        => $actor->id,
-            'project_id'      => $projectId,
-            'user_id'         => $userId,
-            'boards_affected' => $boardsAffected,
+            'actor_id'         => $actor->id,
+            'project_id'       => $projectId,
+            'user_id'          => $userId,
+            'boards_affected'  => $boardsAffected,
+            'tasks_unassigned' => $tasksUnassigned,
         ]);
 
         return $this->members($actor, $projectId);

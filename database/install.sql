@@ -4,8 +4,8 @@
 --  GENERATED FILE - do not edit by hand.
 --  Rebuild with: php bin/build-install-sql.php
 --
---  Generated: 2026-08-17 12:21:18 UTC
---  Contents:  22 tables, reference data, demo workspace
+--  Generated: 2026-12-08 06:40:02 UTC
+--  Contents:  23 tables, reference data, demo workspace
 --
 --  Import via phpMyAdmin: Import tab -> choose this file -> Go
 --  Import via CLI:        mysql -u root -p < database/install.sql
@@ -612,6 +612,46 @@ FROM boards b
 INNER JOIN project_members pm ON pm.project_id = b.project_id
 WHERE b.deleted_at IS NULL;
 
+-- 025_soft_delete_orphaned_board_tasks.sql
+UPDATE boards b
+INNER JOIN projects p ON p.id = b.project_id
+SET b.deleted_at = p.deleted_at
+WHERE p.deleted_at IS NOT NULL AND b.deleted_at IS NULL;
+UPDATE tasks t
+INNER JOIN boards b ON b.id = t.board_id
+SET t.deleted_at = b.deleted_at
+WHERE b.deleted_at IS NOT NULL AND t.deleted_at IS NULL;
+UPDATE tasks t
+INNER JOIN projects p ON p.id = t.project_id
+SET t.deleted_at = p.deleted_at
+WHERE p.deleted_at IS NOT NULL AND t.deleted_at IS NULL;
+
+-- 026_create_mail_queue_table.sql
+CREATE TABLE mail_queue (
+    id           BIGINT UNSIGNED  NOT NULL AUTO_INCREMENT,
+    to_email     VARCHAR(255)     NOT NULL,
+    to_name      VARCHAR(255)     NOT NULL,
+    subject      VARCHAR(255)     NOT NULL,
+    template     VARCHAR(100)     NOT NULL,
+    html         MEDIUMTEXT       NOT NULL,
+    status       ENUM('pending', 'sending', 'sent', 'failed') NOT NULL DEFAULT 'pending',
+    attempts     TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    available_at TIMESTAMP        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    claim_token  CHAR(32)         NULL DEFAULT NULL,
+    claimed_at   TIMESTAMP        NULL DEFAULT NULL,
+    last_error   VARCHAR(1000)    NULL DEFAULT NULL,
+    sent_at      TIMESTAMP        NULL DEFAULT NULL,
+    created_at   TIMESTAMP        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_mail_queue_due (status, available_at),
+    KEY idx_mail_queue_claim (claim_token),
+    KEY idx_mail_queue_sent (status, sent_at)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci
+  ROW_FORMAT = DYNAMIC;
+
 -- -------------------------------------------------------------------------
 --  REFERENCE DATA (roles, priorities, default board statuses)
 -- -------------------------------------------------------------------------
@@ -889,7 +929,9 @@ INSERT INTO migrations (migration, batch) VALUES
     ('021_create_rate_limits_table.sql', 1),
     ('022_create_permissions_table.sql', 1),
     ('023_create_role_permissions_table.sql', 1),
-    ('024_backfill_board_members_from_project_members.sql', 1)
+    ('024_backfill_board_members_from_project_members.sql', 1),
+    ('025_soft_delete_orphaned_board_tasks.sql', 1),
+    ('026_create_mail_queue_table.sql', 1)
 ON DUPLICATE KEY UPDATE batch = VALUES(batch);
 
 SET FOREIGN_KEY_CHECKS = 1;

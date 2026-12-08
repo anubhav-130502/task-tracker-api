@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Models\Task;
 use App\Models\User;
+use App\Repositories\MailQueueRepository;
 use PHPMailer\PHPMailer\Exception as PHPMailerException;
 use PHPMailer\PHPMailer\PHPMailer;
 use Psr\Log\LoggerInterface;
@@ -28,6 +29,13 @@ use Throwable;
  * With MAIL_MAILER=log (the default - see .env), nothing is actually sent:
  * the rendered HTML is written to storage/logs/mail/ instead, so the
  * templates and every trigger can be exercised without real SMTP credentials.
+ *
+ * With MAIL_MAILER=smtp, nothing is sent during the request either: each
+ * email is rendered and put on the mail_queue table, and bin/mail-worker.php
+ * delivers it in the background (see MailQueueWorker). Talking to an SMTP
+ * server takes from hundreds of milliseconds to many seconds per message, and
+ * a single card move can notify half a dozen people - doing that inline made
+ * drag-and-drop visibly slow and let a hung mail server hang the API.
  */
 final class MailService extends AbstractService
 {
@@ -37,6 +45,7 @@ final class MailService extends AbstractService
     public function __construct(
         private readonly array $settings,
         private readonly LoggerInterface $logger,
+        private readonly ?MailQueueRepository $queue = null,
     ) {
     }
 
@@ -189,16 +198,68 @@ final class MailService extends AbstractService
             return;
         }
 
-        if ((string) $this->settings['driver'] === 'log') {
+        if ($this->isLogDriver()) {
             $this->writeToLog($email, $template, $subject, $html);
 
             return;
         }
 
-        $this->deliver($email, $name, $subject, $html, $template);
+        if ($this->queue === null) {
+            // No queue wired (a bare construction outside the container):
+            // fall back to sending inline rather than dropping the email.
+            try {
+                $this->deliverNow($email, $name, $subject, $html, $template);
+            } catch (Throwable $e) {
+                $this->logger->error('Failed to send email', ['to' => $email, 'template' => $template, 'error' => $e->getMessage()]);
+            }
+
+            return;
+        }
+
+        try {
+            $id = $this->queue->enqueue($email, $name, $subject, $template, $html);
+
+            $this->logger->info('Email queued', ['to' => $email, 'template' => $template, 'mail_queue_id' => $id]);
+        } catch (Throwable $e) {
+            // Same contract as a failed send: the triggering action still
+            // succeeds, the failure is logged.
+            $this->logger->error('Failed to queue email', [
+                'to'       => $email,
+                'template' => $template,
+                'error'    => $e->getMessage(),
+            ]);
+        }
     }
 
-    private function deliver(string $toEmail, string $toName, string $subject, string $html, string $template): void
+    /**
+     * Deliver one already-rendered job from mail_queue - called only by
+     * MailQueueWorker. Unlike everything triggered from a request, this
+     * THROWS on failure, so the worker can tell a delivered job from one to
+     * retry.
+     *
+     * @param array{to_email:string, to_name:string, subject:string, template:string, html:string} $job
+     */
+    public function deliverQueued(array $job): void
+    {
+        if ($this->isLogDriver()) {
+            $this->writeToLog($job['to_email'], $job['template'], $job['subject'], $job['html']);
+
+            return;
+        }
+
+        $this->deliverNow($job['to_email'], $job['to_name'], $job['subject'], $job['html'], $job['template']);
+    }
+
+    private function isLogDriver(): bool
+    {
+        return (string) $this->settings['driver'] === 'log';
+    }
+
+    /**
+     * One synchronous SMTP send. Throws RuntimeException (carrying PHPMailer's
+     * own diagnosis) on any failure - callers decide whether that is fatal.
+     */
+    private function deliverNow(string $toEmail, string $toName, string $subject, string $html, string $template): void
     {
         $mailer = $this->configuredMailer();
 
@@ -212,17 +273,11 @@ final class MailService extends AbstractService
             $mailer->AltBody = $this->toPlainText($html);
 
             $mailer->send();
-
-            $this->logger->info('Email sent', ['to' => $toEmail, 'template' => $template]);
         } catch (PHPMailerException $e) {
-            // Never let a delivery failure (bad credentials, unreachable
-            // host, ...) break the caller's primary action.
-            $this->logger->error('Failed to send email', [
-                'to'       => $toEmail,
-                'template' => $template,
-                'error'    => $mailer->ErrorInfo !== '' ? $mailer->ErrorInfo : $e->getMessage(),
-            ]);
+            throw new RuntimeException($mailer->ErrorInfo !== '' ? $mailer->ErrorInfo : $e->getMessage(), 0, $e);
         }
+
+        $this->logger->info('Email sent', ['to' => $toEmail, 'template' => $template]);
     }
 
     /**
@@ -275,6 +330,11 @@ final class MailService extends AbstractService
         }
 
         $mailer->CharSet = PHPMailer::CHARSET_UTF8;
+
+        // PHPMailer's default is 300 seconds. Sends now happen in the worker
+        // rather than a request, but one unreachable host should still fail
+        // fast enough not to stall the whole batch behind it.
+        $mailer->Timeout = 20;
 
         return $mailer;
     }

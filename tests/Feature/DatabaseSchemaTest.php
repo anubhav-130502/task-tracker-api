@@ -53,6 +53,12 @@ final class DatabaseSchemaTest extends TestCase
             self::assertNotEmpty($script['up'], sprintf('[%s] has no @UP statements.', $name));
             self::assertNotEmpty($script['down'], sprintf('[%s] has no @DOWN statements.', $name));
 
+            // ALTER / data migrations (e.g. 019 adding an index, 025 cleaning
+            // up rows) legitimately create no table of their own.
+            if (!$this->isCreateTableMigration($name)) {
+                continue;
+            }
+
             self::assertStringContainsStringIgnoringCase('CREATE TABLE', implode(' ', $script['up']), $name);
             self::assertStringContainsStringIgnoringCase('DROP TABLE', implode(' ', $script['down']), $name);
         }
@@ -63,6 +69,10 @@ final class DatabaseSchemaTest extends TestCase
         foreach ($this->migrationFiles() as $file) {
             $sql  = (string) file_get_contents($file);
             $name = basename($file);
+
+            if (!$this->isCreateTableMigration($name)) {
+                continue;
+            }
 
             self::assertMatchesRegularExpression('/ENGINE\s*=\s*InnoDB/i', $sql, sprintf('[%s] is not InnoDB.', $name));
             self::assertMatchesRegularExpression('/CHARSET\s*=\s*utf8mb4/i', $sql, sprintf('[%s] is not utf8mb4.', $name));
@@ -175,6 +185,12 @@ final class DatabaseSchemaTest extends TestCase
 
         self::assertSame(['CREATE TABLE a (id INT)'], $script['up']);
         self::assertSame(['DROP TABLE a'], $script['down']);
+    }
+
+    /** NNN_create_<table>_table.sql - the only migrations that define a table. */
+    private function isCreateTableMigration(string $name): bool
+    {
+        return preg_match('/^\d+_create_/', $name) === 1;
     }
 
     private function migrationFor(string $table): string

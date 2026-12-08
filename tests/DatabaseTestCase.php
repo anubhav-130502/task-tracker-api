@@ -96,7 +96,10 @@ abstract class DatabaseTestCase extends TestCase
 
                 // Reference data only. The demo workspace creates users and
                 // projects, which would collide with per-test fixtures.
-                foreach (['001_roles', '002_priorities', '003_board_status_templates'] as $seed) {
+                // 005_permissions is reference data too: without its default
+                // Manager grants (projects.create, users.view, users.manage)
+                // every manager-path test sees a 403 the real app never gives.
+                foreach (['001_roles', '002_priorities', '003_board_status_templates', '005_permissions'] as $seed) {
                     $migrator->seed($seed);
                 }
             } finally {
@@ -126,7 +129,7 @@ abstract class DatabaseTestCase extends TestCase
 
         foreach (
             [
-                'refresh_tokens', 'password_resets', 'notifications', 'activity_logs',
+                'refresh_tokens', 'password_resets', 'notifications', 'activity_logs', 'mail_queue',
                 'attachments', 'comments', 'task_labels', 'tasks', 'labels',
                 'board_members', 'board_statuses', 'boards', 'project_members', 'projects', 'users',
             ] as $table

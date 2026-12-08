@@ -6,6 +6,7 @@ use App\Controllers\IndexController;
 use App\Controllers\PasswordController;
 use App\Database\Database;
 use App\Middleware\CorsMiddleware;
+use App\Repositories\MailQueueRepository;
 use App\Repositories\PasswordResetRepository;
 use App\Repositories\PermissionRepository;
 use App\Repositories\RefreshTokenRepository;
@@ -117,7 +118,11 @@ return [
         $defaults = $c->get('settings')['mail'];
         $override = $c->get(SettingsRepository::class)->forGroup('smtp');
 
-        return new MailService($override + $defaults, $c->get(LoggerInterface::class));
+        return new MailService(
+            $override + $defaults,
+            $c->get(LoggerInterface::class),
+            $c->get(MailQueueRepository::class),
+        );
     },
 
     SettingsService::class => static function (ContainerInterface $c): SettingsService {

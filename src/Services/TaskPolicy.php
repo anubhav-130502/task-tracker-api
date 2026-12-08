@@ -57,6 +57,8 @@ final class TaskPolicy extends AbstractService
 
     public function assertCanDelete(User $actor, Project $project, ?string $projectRole): void
     {
+        $this->projectPolicy->assertNotArchived($project);
+
         if ($this->projectPolicy->canManage($actor, $project, $projectRole)
             || $this->projectPolicy->hasGlobal($actor, 'tasks.delete')) {
             return;
@@ -67,10 +69,14 @@ final class TaskPolicy extends AbstractService
 
     private function assertIsMember(User $actor, Project $project, ?string $projectRole, string $action): void
     {
-        if ($this->projectPolicy->canView($actor, $project, $projectRole)) {
-            return;
+        if (!$this->projectPolicy->canView($actor, $project, $projectRole)) {
+            throw new ForbiddenException(sprintf('You do not have permission to %s this project.', $action));
         }
 
-        throw new ForbiddenException(sprintf('You do not have permission to %s this project.', $action));
+        // Every write that goes through here (create, update - which also
+        // covers attachment upload/removal - and move) is blocked on an
+        // archived project. Checked after visibility, so an outsider learns
+        // nothing about a project they cannot see.
+        $this->projectPolicy->assertNotArchived($project);
     }
 }

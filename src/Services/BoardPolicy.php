@@ -50,6 +50,9 @@ final class BoardPolicy extends AbstractService
     public function assertCanCreate(User $actor, Project $project, ?string $projectRole): void
     {
         if ($this->canManage($actor, $project, $projectRole)) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 
@@ -59,6 +62,9 @@ final class BoardPolicy extends AbstractService
     public function assertCanUpdate(User $actor, Project $project, ?string $projectRole): void
     {
         if ($this->canManage($actor, $project, $projectRole)) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 
@@ -68,6 +74,9 @@ final class BoardPolicy extends AbstractService
     public function assertCanDelete(User $actor, Project $project, ?string $projectRole): void
     {
         if ($this->canManage($actor, $project, $projectRole)) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 
@@ -77,6 +86,9 @@ final class BoardPolicy extends AbstractService
     public function assertCanManageMembers(User $actor, Project $project, ?string $projectRole): void
     {
         if ($this->canManage($actor, $project, $projectRole)) {
+            // Allowed in principle - but an archived project is read-only.
+            $this->projectPolicy->assertNotArchived($project);
+
             return;
         }
 

@@ -104,9 +104,30 @@ equivalent) in front of it, or point `LOG_PATH` at something your platform alrea
 (e.g. stdout, captured by your container runtime). See [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md)
 for the full finding.
 
-## 7. Scheduled/manual maintenance
+## 7. Scheduled jobs
 
-There is no cron wired up in this codebase. Two cleanup queries exist but are not scheduled
+### Mail worker (required when `MAIL_MAILER=smtp`)
+
+Notification and password-reset emails are **not** sent during the API request: they are queued in
+the `mail_queue` table and delivered by `bin/mail-worker.php`. Without the worker scheduled, email
+simply piles up in the queue and nobody receives anything. Run it every minute:
+
+```
+# Linux cron
+* * * * * cd /path/to/task-tracker-api && php bin/mail-worker.php >> storage/logs/mail-worker.log 2>&1
+
+# Windows (XAMPP) Task Scheduler
+schtasks /Create /SC MINUTE /MO 1 /TN "TaskTracker Mail" /TR "C:\xampp\php\php.exe C:\xampp\htdocs\task-tracker-api\bin\mail-worker.php"
+```
+
+Or keep one long-running process under a supervisor: `php bin/mail-worker.php --loop` (restart it
+after changing SMTP settings). `php bin/mail-worker.php --status` prints queue counts. Failed sends
+retry with backoff and are marked `failed` after 5 attempts; `last_error` on the row says why.
+With `MAIL_MAILER=log` the worker is not needed — emails are written to `storage/logs/mail/` at once.
+
+### Optional cleanup
+
+Two cleanup queries exist but are not scheduled
 anywhere — run them periodically (e.g. via a manual cron entry) if desired:
 `RefreshTokenRepository::purgeExpired()`, `PasswordResetRepository::purgeExpired()`. Neither is
 required for correctness; they only keep those two tables from growing unbounded.
@@ -128,5 +149,7 @@ check with no dependency verification, for a faster/cheaper check if you need on
       deploy if `config/dependencies.php` changed
 - [ ] `MAIL_MAILER=smtp` (not `log`) with real credentials, and a test email sends successfully via
       Settings → SMTP → Send test email
+- [ ] The mail worker is scheduled (section 7) and `php bin/mail-worker.php --status` shows no
+      growing `pending` count
 - [ ] `JWT_SECRET` is unique to this environment (not reused from staging/dev)
 - [ ] The demo workspace seed was **not** run against this database
