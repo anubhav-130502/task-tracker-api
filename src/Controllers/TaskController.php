@@ -8,6 +8,7 @@ use App\Helpers\RequestContext;
 use App\Middleware\AuthMiddleware;
 use App\Services\TaskService;
 use App\Validators\CreateTaskRequestValidator;
+use App\Validators\ListAssignedTasksRequestValidator;
 use App\Validators\ListTasksRequestValidator;
 use App\Validators\MoveTaskRequestValidator;
 use App\Validators\UpdateTaskRequestValidator;
@@ -32,6 +33,7 @@ final class TaskController extends AbstractController
         private readonly UpdateTaskRequestValidator $updateValidator,
         private readonly MoveTaskRequestValidator $moveValidator,
         private readonly ListTasksRequestValidator $listValidator,
+        private readonly ListAssignedTasksRequestValidator $assignedValidator,
     ) {
     }
 
@@ -70,6 +72,24 @@ final class TaskController extends AbstractController
         $result = $this->tasks->paginate(AuthMiddleware::user($request), (int) $args['id'], $query);
 
         return $this->ok($response, $result, 'Tasks retrieved.');
+    }
+
+    /** GET /api/v1/tasks — one person's tasks (yours by default) across every project you can see. */
+    public function assigned(Request $request, Response $response): Response
+    {
+        $query = $this->assignedValidator->validate($this->query($request));
+
+        return $this->ok($response, $this->tasks->assigned(AuthMiddleware::user($request), $query), 'Tasks retrieved.');
+    }
+
+    /** GET /api/v1/tasks/assignees — the people that list can be filtered to. */
+    public function assignees(Request $request, Response $response): Response
+    {
+        return $this->ok(
+            $response,
+            ['assignees' => $this->tasks->assignees(AuthMiddleware::user($request))],
+            'Assignees retrieved.',
+        );
     }
 
     /** GET /api/v1/tasks/{id} — full detail, including labels and attachments. */

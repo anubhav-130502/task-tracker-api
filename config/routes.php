@@ -170,6 +170,9 @@ return static function (App $app): void {
         // Open to every authenticated user: TaskPolicy decides per task - by
         // delegating to the task's own project - what each caller may do.
         $group->group('/tasks', function (RouteCollectorProxy $tasks): void {
+            // One person's tasks across projects, and who can be picked.
+            $tasks->get('', [TaskController::class, 'assigned']);
+            $tasks->get('/assignees', [TaskController::class, 'assignees']);
             $tasks->get('/{id:[0-9]+}', [TaskController::class, 'show']);
             $tasks->get('/key/{key:[A-Za-z][A-Za-z0-9]*-[0-9]+}', [TaskController::class, 'showByKey']);
 

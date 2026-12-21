@@ -207,6 +207,104 @@ final class TaskRepository extends AbstractRepository
     ): array {
         [$where, $bindings] = $this->buildFilters($projectId, $filters);
 
+        return $this->fetchPage($where, $bindings, $page, $perPage, $sort, $direction);
+    }
+
+    /**
+     * One person's tasks across every live project the viewer may see.
+     *
+     * @param int|null             $visibleToUserId ProjectPolicy::visibilityScope(); null = every project.
+     * @param array<string, mixed> $filters         state (open|closed|all) plus those of paginate().
+     *
+     * @return array{items: list<Task>, total: int}
+     */
+    public function paginateAssigned(
+        ?int $visibleToUserId,
+        int $assigneeId,
+        array $filters,
+        int $page,
+        int $perPage,
+        string $sort,
+        string $direction,
+    ): array {
+        [$where, $bindings]       = $this->buildFilters(null, ['assignee_id' => $assigneeId] + $filters);
+        [$visible, $visBindings] = $this->visibleProjects($visibleToUserId);
+
+        $where .= $visible . match ($filters['state'] ?? 'open') {
+            'closed' => ' AND t.resolution IS NOT NULL',
+            'all'    => '',
+            default  => ' AND t.resolution IS NULL',
+        };
+
+        return $this->fetchPage($where, $bindings + $visBindings, $page, $perPage, $sort, $direction, undatedLast: true);
+    }
+
+    /**
+     * Everyone with a task in a live project the viewer may see, with how
+     * many of those are open.
+     *
+     * @return list<array{id: int, full_name: string, open_tasks: int}>
+     */
+    public function assignees(?int $visibleToUserId): array
+    {
+        [$visible, $bindings] = $this->visibleProjects($visibleToUserId);
+
+        $rows = $this->fetchAll(
+            "SELECT u.id, u.first_name, u.last_name,
+                    SUM(CASE WHEN t.resolution IS NULL THEN 1 ELSE 0 END) AS open_tasks
+             FROM tasks t
+             INNER JOIN projects p ON p.id = t.project_id
+             INNER JOIN users u ON u.id = t.assignee_id
+             WHERE t.deleted_at IS NULL{$visible}
+             GROUP BY u.id, u.first_name, u.last_name
+             ORDER BY u.first_name ASC, u.last_name ASC, u.id ASC",
+            $bindings,
+        );
+
+        return array_map(static fn (array $row): array => [
+            'id'         => (int) $row['id'],
+            'full_name'  => trim($row['first_name'] . ' ' . $row['last_name']),
+            'open_tasks' => (int) $row['open_tasks'],
+        ], $rows);
+    }
+
+    /**
+     * Not deleted, not archived, and (unless null) owned by or shared with the
+     * viewer. Expects the projects table joined as `p`.
+     *
+     * @return array{0: string, 1: array<string, mixed>}
+     */
+    private function visibleProjects(?int $visibleToUserId): array
+    {
+        $sql = " AND p.deleted_at IS NULL AND p.status <> 'archived'";
+
+        if ($visibleToUserId === null) {
+            return [$sql, []];
+        }
+
+        return [
+            $sql . ' AND (p.owner_id = :vis_owner OR EXISTS (
+                SELECT 1 FROM project_members pm
+                WHERE pm.project_id = p.id AND pm.user_id = :vis_member
+            ))',
+            ['vis_owner' => $visibleToUserId, 'vis_member' => $visibleToUserId],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $bindings
+     *
+     * @return array{items: list<Task>, total: int}
+     */
+    private function fetchPage(
+        string $where,
+        array $bindings,
+        int $page,
+        int $perPage,
+        string $sort,
+        string $direction,
+        bool $undatedLast = false,
+    ): array {
         $total = (int) $this->fetchColumn(
             "SELECT COUNT(*) FROM tasks t
              INNER JOIN projects p ON p.id = t.project_id
@@ -220,9 +318,11 @@ final class TaskRepository extends AbstractRepository
         $ascending = strtolower($direction) === 'asc';
 
         $sql = sprintf(
-            '%s %s ORDER BY %s %s, t.id %s LIMIT %d OFFSET %d',
+            '%s %s ORDER BY %s%s %s, t.id %s LIMIT %d OFFSET %d',
             self::SELECT,
             $where,
+            // MySQL sorts NULL first, which would bury the next deadline.
+            $undatedLast && $sort === 'due_date' ? 't.due_date IS NULL, ' : '',
             $column,
             $ascending ? 'ASC' : 'DESC',
             $ascending ? 'ASC' : 'DESC',
@@ -244,10 +344,15 @@ final class TaskRepository extends AbstractRepository
      *
      * @return array{0: string, 1: array<string, mixed>}
      */
-    private function buildFilters(int $projectId, array $filters): array
+    private function buildFilters(?int $projectId, array $filters): array
     {
-        $clauses  = ['t.project_id = :project', 't.deleted_at IS NULL'];
-        $bindings = ['project' => $projectId];
+        $clauses  = ['t.deleted_at IS NULL'];
+        $bindings = [];
+
+        if ($projectId !== null) {
+            $clauses[]           = 't.project_id = :project';
+            $bindings['project'] = $projectId;
+        }
 
         $search = trim((string) ($filters['search'] ?? ''));
 

@@ -101,6 +101,7 @@ final class TaskService extends AbstractService
         private readonly TaskWatcherRepository $watchers,
         private readonly TaskLinkService $links,
         private readonly SprintRepository $sprints,
+        private readonly ProjectPolicy $projectPolicy,
     ) {
     }
 
@@ -156,6 +157,43 @@ final class TaskService extends AbstractService
         );
 
         return Paginator::result($this->withExtras($result['items']), $result['total'], $page, $perPage);
+    }
+
+    /**
+     * One person's tasks (the caller's own by default) across every project
+     * the caller can see. Tasks in projects hidden from the caller are left
+     * out, never reported.
+     *
+     * @param array<string, mixed> $query Already validated by ListAssignedTasksRequestValidator.
+     *
+     * @return array{items: list<array<string, mixed>>, pagination: array<string, int|null>}
+     */
+    public function assigned(User $actor, array $query): array
+    {
+        $page    = Paginator::page($query['page'] ?? null);
+        $perPage = Paginator::perPage($query['per_page'] ?? null);
+
+        $result = $this->tasks->paginateAssigned(
+            $this->projectPolicy->visibilityScope($actor),
+            (int) ($query['assignee_id'] ?? $actor->id),
+            $query,
+            $page,
+            $perPage,
+            (string) ($query['sort'] ?? 'due_date'),
+            (string) ($query['direction'] ?? 'asc'),
+        );
+
+        return Paginator::result($this->withExtras($result['items']), $result['total'], $page, $perPage);
+    }
+
+    /**
+     * The people whose tasks assigned() can show the caller.
+     *
+     * @return list<array{id: int, full_name: string, open_tasks: int}>
+     */
+    public function assignees(User $actor): array
+    {
+        return $this->tasks->assignees($this->projectPolicy->visibilityScope($actor));
     }
 
     /**
