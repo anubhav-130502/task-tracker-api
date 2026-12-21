@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Exceptions\ApiException;
 use App\Exceptions\UnauthorizedException;
 use App\Helpers\RefreshTokenCookie;
 use App\Helpers\RequestContext;
@@ -39,24 +40,66 @@ final class AuthController extends AbstractController
      *
      * 200 on success, 401 on bad credentials, 403 if suspended, 422 if invalid.
      */
+    // public function login(Request $request, Response $response): Response
+    // {
+    //     $data = $this->loginValidator->validate($this->body($request));
+
+    //     $result = $this->authService->login(
+    //         email:     (string) $data['email'],
+    //         password:  (string) $data['password'],
+    //         userAgent: RequestContext::userAgent($request),
+    //         ip:        RequestContext::clientIp($request),
+    //     );
+
+        
+
+    //     // The browser app (cookie mode) gets its refresh token as an httpOnly
+    //     // cookie instead of in the body - see RefreshTokenCookie.
+    //     return $this->ok(
+    //         $this->cookie->deliver($request, $response, $result['tokens']),
+    //         $this->cookie->bodyTokens($request, $result['tokens']) + ['user' => $this->userPayload($result['user'])],
+    //         'Signed in successfully.',
+    //     );
+    // }
+
     public function login(Request $request, Response $response): Response
     {
-        $data = $this->loginValidator->validate($this->body($request));
+        try {
+            $data = $this->loginValidator->validate($this->body($request));
 
-        $result = $this->authService->login(
-            email:     (string) $data['email'],
-            password:  (string) $data['password'],
-            userAgent: RequestContext::userAgent($request),
-            ip:        RequestContext::clientIp($request),
-        );
+            $result = $this->authService->login(
+                email:     (string) $data['email'],
+                password:  (string) $data['password'],
+                userAgent: RequestContext::userAgent($request),
+                ip:        RequestContext::clientIp($request),
+            );
 
-        // The browser app (cookie mode) gets its refresh token as an httpOnly
-        // cookie instead of in the body - see RefreshTokenCookie.
-        return $this->ok(
-            $this->cookie->deliver($request, $response, $result['tokens']),
-            $this->cookie->bodyTokens($request, $result['tokens']) + ['user' => $this->userPayload($result['user'])],
-            'Signed in successfully.',
-        );
+            // The browser app (cookie mode) gets its refresh token
+            // as an httpOnly cookie instead of in the body.
+            return $this->ok(
+                $this->cookie->deliver($request, $response, $result['tokens']),
+                $this->cookie->bodyTokens($request, $result['tokens'])
+                    + ['user' => $this->userPayload($result['user'])],
+                'Signed in successfully.',
+            );
+
+        } catch (ApiException $e) {
+            // Expected failures (401, 403, 422) keep their own status and message.
+            throw $e;
+        } catch (\Throwable $e) {
+
+            // Log the complete error
+            error_log('Login Error: ' . $e->getMessage());
+            error_log($e->getTraceAsString());
+
+            // Return error response (debugging only)
+            return $this->failure(
+                $response,
+                'Login failed: ' . $e->getMessage(),
+                [['message' => $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine()]],
+                500,
+            );
+        }
     }
 
     /**

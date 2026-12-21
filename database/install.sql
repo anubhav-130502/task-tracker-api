@@ -4,7 +4,7 @@
 --  GENERATED FILE - do not edit by hand.
 --  Rebuild with: php bin/build-install-sql.php
 --
---  Generated: 2026-12-08 12:20:10 UTC
+--  Generated: 2026-12-08 14:13:56 UTC
 --  Contents:  27 tables, reference data, demo workspace
 --
 --  Import via phpMyAdmin: Import tab -> choose this file -> Go
@@ -15,8 +15,8 @@ SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 SET FOREIGN_KEY_CHECKS = 0;
 SET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';
 
-CREATE DATABASE IF NOT EXISTS `task_tracker` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE `task_tracker`;
+CREATE DATABASE IF NOT EXISTS `rxconne1_taskio` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE `rxconne1_taskio`;
 
 -- -------------------------------------------------------------------------
 --  SCHEMA
